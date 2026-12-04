@@ -20,8 +20,7 @@ DEFAULT_VAULT = {
         "Jev (TypeSafe AI)": {
             "base_url": "https://api.typesafe.ai/v1",
             "model": "botfather-jev",
-            "api_key": "",
-            "role": "Judge"
+            "api_key": ""
         }
     }
 }
@@ -33,7 +32,7 @@ def load_json(path, default):
                 data = json.load(f)
                 if isinstance(default, dict) and isinstance(data, dict):
                     merged = {**default, **data}
-                    if "CUSTOM_APIS" not in merged or not isinstance(merged["CUSTOM_APIS"], dict):
+                    if not isinstance(merged.get("CUSTOM_APIS"), dict):
                         merged["CUSTOM_APIS"] = default["CUSTOM_APIS"]
                     return merged
                 return data
@@ -150,91 +149,4 @@ with st.sidebar:
         st.write(f"**{eng}**: {online}")
     for cname, cfg in custom_apis.items():
         online = "Online" if cfg.get("api_key", "").strip() else "Offline"
-        st.write(f"**{cname}**: {online}")
-
-if nav == "Executive Chat & Router":
-    st.header("Executive Command & Model Router")
-    c1, c2 = st.columns([3, 1])
-    with c1:
-        worker_model = st.selectbox("Worker Model", ["Auto-Route (Smart)"] + WORKER_MODELS)
-    with c2:
-        auto_jev = st.checkbox("Auto-Audit by Jev", value=True)
-
-    if "messages" not in st.session_state:
-        st.session_state.messages = []
-
-    for m in st.session_state.messages:
-        with st.chat_message(m["role"]):
-            if m.get("meta"):
-                st.caption(m["meta"])
-            st.markdown(m["content"])
-            if m.get("jev"):
-                with st.expander("Jev's Verdict"):
-                    st.markdown(m["jev"])
-
-    if prompt := st.chat_input("Issue an order to Botfather Mafia..."):
-        st.session_state.messages.append({"role": "user", "content": prompt})
-        with st.chat_message("user"):
-            st.markdown(prompt)
-
-        chosen = worker_model
-        if worker_model == "Auto-Route (Smart)":
-            p = prompt.lower()
-            if any(w in p for w in ["code", "script", "python", "json", "fix", "build", "api"]):
-                chosen = "DeepSeek-Chat (V3)"
-            elif any(w in p for w in ["strategy", "research", "plan", "architecture", "analyze"]):
-                chosen = "Gemini 2.5 Pro"
-            else:
-                chosen = "Gemini 2.5 Flash"
-
-        with st.chat_message("assistant"):
-            with st.spinner(f"Executing on {chosen}..."):
-                reply = call_worker(chosen, "You are an elite specialist at Botfather Mafia Ltd. Deliver crisp, actionable output.", prompt)
-            jev_note = ""
-            if auto_jev and not reply.startswith("Missing"):
-                with st.spinner("Jev auditing output..."):
-                    jev_note = run_jev_judge(prompt, reply)
-            meta = f"Worker: **{chosen}**" + (" | Audited by **Jev**" if jev_note else "")
-            st.caption(meta)
-            st.markdown(reply)
-            if jev_note:
-                with st.expander("Jev's Verdict", expanded=True):
-                    st.markdown(jev_note)
-            st.session_state.messages.append({"role": "assistant", "content": reply, "meta": meta, "jev": jev_note})
-
-elif nav == "Jev (Independent Judge)":
-    st.header("Jev — Independent Quality & Compliance Judge")
-    jev_cfg = custom_apis.get("Jev (TypeSafe AI)", {})
-    st.caption(f"Endpoint: `{jev_cfg.get('base_url', '')}` | Agent/Model: `{jev_cfg.get('model', '')}`")
-    t_in = st.text_input("Task / Requirement Specification")
-    o_in = st.text_area("Output to Audit", height=180)
-    if st.button("Submit to Jev for Verdict"):
-        if t_in.strip() and o_in.strip():
-            with st.spinner("Jev is reviewing..."):
-                verdict = run_jev_judge(t_in, o_in)
-            st.markdown(verdict)
-        else:
-            st.warning("Provide both the task and the output for Jev to judge.")
-
-elif nav == "Secret Room (Classified Ops)":
-    st.header("Secret Room — Isolated Executive Vault & Logs")
-    secrets = load_json(SECRET_LOG, [])
-    with st.form("secret_entry"):
-        title = st.text_input("Classified Directive / Note Title")
-        body = st.text_area("Encrypted Payload / Strategy", height=120)
-        if st.form_submit_button("Seal in Secret Room"):
-            if title.strip() and body.strip():
-                secrets.insert(0, {"time": datetime.utcnow().isoformat() + "Z", "title": title, "body": body})
-                save_json(SECRET_LOG, secrets)
-                st.success("Sealed inside Secret Room (chmod 600).")
-                st.rerun()
-    for item in secrets:
-        with st.expander(f"{item['title']}  ({item['time']})"):
-            st.markdown(item["body"])
-
-elif nav == "Library & Skill Room":
-    st.header("Library & Self-Improving Skill Room")
-    os.makedirs(SKILLS_DIR, exist_ok=True)
-    with st.expander("Add / Update Skill or SOP in Library"):
-        s_name = st.text_input("Skill / Department Folder Name")
-        s_code = st.text_area("Prompt / SOP Markdown
+        st
