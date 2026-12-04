@@ -11,20 +11,32 @@ SECRET_LOG = os.path.join(BASE_DIR, "vault/secret_room.json")
 
 st.set_page_config(page_title="Botfather Mafia HQ", layout="wide")
 
-MODELS = [
-    "DeepSeek-Chat (V3)",
-    "DeepSeek-Reasoner (R1)",
-    "Gemini 2.5 Flash",
-    "Gemini 2.5 Pro",
-    "OpenAI GPT-4o",
-    "Claude 3.7 Sonnet"
-]
+DEFAULT_VAULT = {
+    "DEEPSEEK_API_KEY": "",
+    "GEMINI_API_KEY": "",
+    "OPENAI_API_KEY": "",
+    "CLAUDE_API_KEY": "",
+    "CUSTOM_APIS": {
+        "Jev (TypeSafe AI)": {
+            "base_url": "https://api.typesafe.ai/v1",
+            "model": "botfather-jev",
+            "api_key": "",
+            "role": "Judge"
+        }
+    }
+}
 
 def load_json(path, default):
     if os.path.exists(path):
         try:
             with open(path) as f:
-                return json.load(f)
+                data = json.load(f)
+                if isinstance(default, dict) and isinstance(data, dict):
+                    merged = {**default, **data}
+                    if "CUSTOM_APIS" not in merged or not isinstance(merged["CUSTOM_APIS"], dict):
+                        merged["CUSTOM_APIS"] = default["CUSTOM_APIS"]
+                    return merged
+                return data
         except Exception:
             pass
     return default
@@ -35,28 +47,47 @@ def save_json(path, data):
         json.dump(data, f, indent=2)
     os.chmod(path, 0o600)
 
-keys = load_json(VAULT_PATH, {
-    "DEEPSEEK_API_KEY": "",
-    "GEMINI_API_KEY": "",
-    "OPENAI_API_KEY": "",
-    "CLAUDE_API_KEY": ""
-})
+vault = load_json(VAULT_PATH, DEFAULT_VAULT)
+custom_apis = vault.get("CUSTOM_APIS", {})
 
-def call_engine(model_choice: str, system_prompt: str, user_prompt: str) -> str:
+WORKER_MODELS = [
+    "DeepSeek-Chat (V3)",
+    "DeepSeek-Reasoner (R1)",
+    "Gemini 2.5 Flash",
+    "Gemini 2.5 Pro",
+    "OpenAI GPT-4o",
+    "Claude 3.7 Sonnet"
+] + [f"Custom: {name}" for name in custom_apis.keys()]
+
+def call_openai_compatible(base_url: str, api_key: str, model: str, sys_p: str, usr_p: str) -> str:
+    client = OpenAI(api_key=api_key, base_url=base_url)
+    res = client.chat.completions.create(
+        model=model,
+        messages=[{"role": "system", "content": sys_p}, {"role": "user", "content": usr_p}]
+    )
+    return res.choices[0].message.content
+
+def call_worker(model_choice: str, system_prompt: str, user_prompt: str) -> str:
+    if model_choice.startswith("Custom: "):
+        cname = model_choice.replace("Custom: ", "", 1)
+        cfg = custom_apis.get(cname, {})
+        k = cfg.get("api_key", "").strip()
+        if not k:
+            return f"Missing API Key for {cname} in Master Vault."
+        try:
+            return call_openai_compatible(cfg["base_url"], k, cfg["model"], system_prompt, user_prompt)
+        except Exception as e:
+            return f"{cname} Error: {e}"
+
     if "DeepSeek" in model_choice:
-        k = keys.get("DEEPSEEK_API_KEY", "").strip()
+        k = vault.get("DEEPSEEK_API_KEY", "").strip()
         if not k:
             return "Missing DeepSeek API Key in Master Vault."
-        client = OpenAI(api_key=k, base_url="https://api.deepseek.com")
         m_id = "deepseek-reasoner" if "R1" in model_choice else "deepseek-chat"
-        res = client.chat.completions.create(
-            model=m_id,
-            messages=[{"role": "system", "content": system_prompt}, {"role": "user", "content": user_prompt}]
-        )
-        return res.choices[0].message.content
+        return call_openai_compatible("https://api.deepseek.com", k, m_id, system_prompt, user_prompt)
 
     elif "Gemini" in model_choice:
-        k = keys.get("GEMINI_API_KEY", "").strip()
+        k = vault.get("GEMINI_API_KEY", "").strip()
         if not k:
             return "Missing Gemini API Key in Master Vault."
         client = genai.Client(api_key=k)
@@ -65,18 +96,13 @@ def call_engine(model_choice: str, system_prompt: str, user_prompt: str) -> str:
         return res.text
 
     elif "OpenAI" in model_choice:
-        k = keys.get("OPENAI_API_KEY", "").strip()
+        k = vault.get("OPENAI_API_KEY", "").strip()
         if not k:
             return "Missing OpenAI API Key in Master Vault."
-        client = OpenAI(api_key=k)
-        res = client.chat.completions.create(
-            model="gpt-4o",
-            messages=[{"role": "system", "content": system_prompt}, {"role": "user", "content": user_prompt}]
-        )
-        return res.choices[0].message.content
+        return call_openai_compatible("https://api.openai.com/v1", k, "gpt-4o", system_prompt, user_prompt)
 
     elif "Claude" in model_choice:
-        k = keys.get("CLAUDE_API_KEY", "").strip()
+        k = vault.get("CLAUDE_API_KEY", "").strip()
         if not k:
             return "Missing Claude API Key in Master Vault."
         req = urllib.request.Request(
@@ -87,22 +113,25 @@ def call_engine(model_choice: str, system_prompt: str, user_prompt: str) -> str:
                 "system": system_prompt,
                 "messages": [{"role": "user", "content": user_prompt}]
             }).encode(),
-            headers={
-                "x-api-key": k,
-                "anthropic-version": "2023-06-01",
-                "content-type": "application/json"
-            }
+            headers={"x-api-key": k, "anthropic-version": "2023-06-01", "content-type": "application/json"}
         )
         with urllib.request.urlopen(req) as resp:
             return json.loads(resp.read().decode())["content"][0]["text"]
 
-def run_jev_judge(task: str, output: str, judge_model: str) -> str:
+def run_jev_judge(task: str, output: str) -> str:
+    jev_cfg = custom_apis.get("Jev (TypeSafe AI)", {})
+    k = jev_cfg.get("api_key", "").strip()
+    if not k:
+        return "Missing Jev (TypeSafe AI) API Key in Master Vault."
     sys_p = (
-        "You are JEV, the independent, strict Supreme Judge of Botfather Mafia Ltd. "
-        "Grade the worker output against the user's task. Start with VERDICT: PASS or VERDICT: FAIL, "
+        "You are JEV, the independent Supreme Judge of Botfather Mafia Ltd. "
+        "Audit the worker output against the task. Start with VERDICT: PASS or VERDICT: FAIL, "
         "give a score out of 10, and list exact flaws or approval notes concisely."
     )
-    return call_engine(judge_model, sys_p, f"TASK:\n{task}\n\nWORKER OUTPUT:\n{output}")
+    try:
+        return call_openai_compatible(jev_cfg["base_url"], k, jev_cfg["model"], sys_p, f"TASK:\n{task}\n\nWORKER OUTPUT:\n{output}")
+    except Exception as e:
+        return f"Jev Error: {e}"
 
 with st.sidebar:
     st.title("Botfather Mafia HQ")
@@ -117,17 +146,18 @@ with st.sidebar:
     st.divider()
     st.subheader("Active Engines")
     for eng in ["DEEPSEEK", "GEMINI", "OPENAI", "CLAUDE"]:
-        online = "Online" if keys.get(f"{eng}_API_KEY", "").strip() else "Offline"
+        online = "Online" if vault.get(f"{eng}_API_KEY", "").strip() else "Offline"
         st.write(f"**{eng}**: {online}")
+    for cname, cfg in custom_apis.items():
+        online = "Online" if cfg.get("api_key", "").strip() else "Offline"
+        st.write(f"**{cname}**: {online}")
 
 if nav == "Executive Chat & Router":
     st.header("Executive Command & Model Router")
-    c1, c2, c3 = st.columns([2, 2, 1])
+    c1, c2 = st.columns([3, 1])
     with c1:
-        worker_model = st.selectbox("Worker Model", ["Auto-Route (Smart)"] + MODELS)
+        worker_model = st.selectbox("Worker Model", ["Auto-Route (Smart)"] + WORKER_MODELS)
     with c2:
-        judge_model = st.selectbox("Jev Judge Engine", MODELS, index=2)
-    with c3:
         auto_jev = st.checkbox("Auto-Audit by Jev", value=True)
 
     if "messages" not in st.session_state:
@@ -159,12 +189,12 @@ if nav == "Executive Chat & Router":
 
         with st.chat_message("assistant"):
             with st.spinner(f"Executing on {chosen}..."):
-                reply = call_engine(chosen, "You are an elite specialist at Botfather Mafia Ltd. Deliver crisp, actionable output.", prompt)
+                reply = call_worker(chosen, "You are an elite specialist at Botfather Mafia Ltd. Deliver crisp, actionable output.", prompt)
             jev_note = ""
             if auto_jev and not reply.startswith("Missing"):
-                with st.spinner(f"Jev auditing via {judge_model}..."):
-                    jev_note = run_jev_judge(prompt, reply, judge_model)
-            meta = f"Worker: **{chosen}**" + (f" | Audited by **Jev** ({judge_model})" if jev_note else "")
+                with st.spinner("Jev auditing output..."):
+                    jev_note = run_jev_judge(prompt, reply)
+            meta = f"Worker: **{chosen}**" + (" | Audited by **Jev**" if jev_note else "")
             st.caption(meta)
             st.markdown(reply)
             if jev_note:
@@ -174,21 +204,20 @@ if nav == "Executive Chat & Router":
 
 elif nav == "Jev (Independent Judge)":
     st.header("Jev — Independent Quality & Compliance Judge")
-    st.caption("Frozen independent evaluation gate. Audits outputs before anything enters the permanent Library.")
-    j_model = st.selectbox("Select Jev's Backing Model", MODELS, index=2)
+    jev_cfg = custom_apis.get("Jev (TypeSafe AI)", {})
+    st.caption(f"Endpoint: `{jev_cfg.get('base_url', '')}` | Agent/Model: `{jev_cfg.get('model', '')}`")
     t_in = st.text_input("Task / Requirement Specification")
     o_in = st.text_area("Output to Audit", height=180)
     if st.button("Submit to Jev for Verdict"):
         if t_in.strip() and o_in.strip():
             with st.spinner("Jev is reviewing..."):
-                verdict = run_jev_judge(t_in, o_in, j_model)
+                verdict = run_jev_judge(t_in, o_in)
             st.markdown(verdict)
         else:
             st.warning("Provide both the task and the output for Jev to judge.")
 
 elif nav == "Secret Room (Classified Ops)":
     st.header("Secret Room — Isolated Executive Vault & Logs")
-    st.caption("Private strategy sandbox and isolated logs separate from standard agent memory.")
     secrets = load_json(SECRET_LOG, [])
     with st.form("secret_entry"):
         title = st.text_input("Classified Directive / Note Title")
@@ -205,48 +234,7 @@ elif nav == "Secret Room (Classified Ops)":
 
 elif nav == "Library & Skill Room":
     st.header("Library & Self-Improving Skill Room")
-    st.caption("Central knowledge base, SOPs, and versioned agent prompts approved by Jev.")
     os.makedirs(SKILLS_DIR, exist_ok=True)
     with st.expander("Add / Update Skill or SOP in Library"):
-        s_name = st.text_input("Skill / Department Folder Name (e.g., director, researcher, jev_rubric)")
-        s_code = st.text_area("Prompt / SOP Markdown", height=150)
-        if st.button("Commit to Library"):
-            if s_name.strip() and s_code.strip():
-                target_dir = os.path.join(SKILLS_DIR, s_name.strip().lower().replace(" ", "_"))
-                os.makedirs(target_dir, exist_ok=True)
-                with open(os.path.join(target_dir, "prompt.md"), "w") as f:
-                    f.write(s_code)
-                st.success(f"Committed '{s_name}' to Library!")
-                st.rerun()
-    roles = sorted(os.listdir(SKILLS_DIR))
-    if not roles:
-        st.info("Library is empty. Add your first SOP or agent prompt above.")
-    for r in roles:
-        p = os.path.join(SKILLS_DIR, r, "prompt.md")
-        if os.path.exists(p):
-            with st.expander(f"{r.upper()} — prompt.md"):
-                st.code(open(p).read(), language="markdown")
-
-elif nav == "Master Vault":
-    st.header("Master Vault — Multi-Model API Key Manager")
-    st.caption("Select any provider, paste its API key, and lock it into vault/keys.json (600 permissions).")
-    provider = st.selectbox("Select Model Provider to Configure", [
-        "DeepSeek (DEEPSEEK_API_KEY)",
-        "Gemini (GEMINI_API_KEY)",
-        "OpenAI (OPENAI_API_KEY)",
-        "Claude / Anthropic (CLAUDE_API_KEY)"
-    ])
-    key_map = {
-        "DeepSeek (DEEPSEEK_API_KEY)": "DEEPSEEK_API_KEY",
-        "Gemini (GEMINI_API_KEY)": "GEMINI_API_KEY",
-        "OpenAI (OPENAI_API_KEY)": "OPENAI_API_KEY",
-        "Claude / Anthropic (CLAUDE_API_KEY)": "CLAUDE_API_KEY"
-    }
-    selected_env = key_map[provider]
-    with st.form("single_provider_vault"):
-        new_val = st.text_input(f"Paste {selected_env}", value=keys.get(selected_env, ""), type="password")
-        if st.form_submit_button(f"Save {selected_env} to Vault"):
-            keys[selected_env] = new_val.strip()
-            save_json(VAULT_PATH, keys)
-            st.success(f"Locked {selected_env} into Master Vault!")
-            st.rerun()
+        s_name = st.text_input("Skill / Department Folder Name")
+        s_code = st.text_area("Prompt / SOP Markdown
