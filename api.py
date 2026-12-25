@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field
 
 from hq.agent import PendingApproval, execute_order, resume_pending_approval
 from hq.auth import AuthUser, verify_single_user_token
+from hq.company import run_company_mission
 from hq.config import (
     APP_ROOT,
     DEFAULT_SYSTEM_PROMPT,
@@ -40,6 +41,7 @@ app = FastAPI(title="Botfather Mafia API", docs_url=None, redoc_url=None)
 _LIVE_LOCK = threading.Lock()
 _LIVE_AGENTS: dict[str, dict[str, dict[str, Any]]] = {}
 _LIVE_CONTROLS: dict[str, dict[str, dict[str, Any]]] = {}
+_LATEST_MISSIONS: dict[str, dict[str, Any]] = {}
 
 
 def _ensure_owner_agents(owner_id: str) -> dict[str, dict[str, Any]]:
@@ -213,6 +215,7 @@ class ChatExecuteBody(BaseModel):
     prompt: str = Field(..., min_length=1, max_length=24000)
     workerChoice: str = "Auto-Route"
     skillId: str = ""
+    socketId: str = ""
     agentMode: bool = True
     allowedTools: list[str] = Field(default_factory=list)
     maxSteps: int = Field(default=6, ge=1, le=10)
@@ -269,6 +272,27 @@ class TestProviderBody(BaseModel):
 class AgentControlBody(BaseModel):
     action: str = Field(..., pattern="^(pause|resume|steer)$")
     note: str = Field(default="", max_length=2000)
+
+
+class SocketUpsertBody(BaseModel):
+    id: str = ""
+    name: str = Field(..., min_length=1, max_length=80)
+    category: str = "custom"
+    role: str = Field(default="Custom Specialist", max_length=120)
+    model: str = Field(default="Auto-Route", max_length=120)
+    mindset: str = Field(default="", max_length=16000)
+    tools: list[str] = Field(default_factory=list)
+    requireApproval: bool = True
+    maxSteps: int = Field(default=5, ge=1, le=10)
+    enabled: bool = True
+
+
+class MissionLaunchBody(BaseModel):
+    sessionId: str
+    mission: str = Field(..., min_length=1, max_length=16000)
+    socketIds: list[str] = Field(default_factory=list)
+    autoJev: bool = True
+    maxRevisions: int = Field(default=2, ge=1, le=3)
 
 
 # ---------- Public Config & Auth Proxy ----------
@@ -361,6 +385,7 @@ async def bootstrap(user: AuthUser = Depends(get_current_user)) -> dict[str, Any
         audits = store.list_audit_logs(limit=40)
         secrets = store.list_secret_logs()
         clone_stats = store.get_clone_readiness()
+        sockets = store.load_sockets()
         return {
             "user": {"uid": user.uid, "email": user.email, "name": user.name, "picture": user.picture},
             "models": ["Auto-Route"] + get_all_models(vault),
@@ -372,13 +397,180 @@ async def bootstrap(user: AuthUser = Depends(get_current_user)) -> dict[str, Any
             "audits": audits,
             "secrets": secrets,
             "cloneStats": clone_stats,
+            "sockets": sockets,
             "liveAgents": _build_live_summary(user.uid),
+            "latestMission": _LATEST_MISSIONS.get(user.uid),
         }
 
     try:
         return await asyncio.to_thread(_load)
     except VaultCryptoError as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+# ---------- Plug-and-Play Model Sockets & Multi-Agent Company Missions ----------
+
+@app.get("/api/sockets")
+async def list_sockets(user: AuthUser = Depends(get_current_user)) -> dict[str, Any]:
+    sockets = await asyncio.to_thread(lambda: _get_store(user).load_sockets())
+    return {"sockets": sockets}
+
+
+@app.post("/api/sockets")
+async def create_socket(body: SocketUpsertBody, user: AuthUser = Depends(get_current_user)) -> dict[str, Any]:
+    sockets = await asyncio.to_thread(lambda: _get_store(user).upsert_socket(body.model_dump()))
+    return {"sockets": sockets}
+
+
+@app.put("/api/sockets/{socket_id}")
+async def update_socket(
+    socket_id: str, body: SocketUpsertBody, user: AuthUser = Depends(get_current_user)
+) -> dict[str, Any]:
+    payload = body.model_dump()
+    payload["id"] = socket_id
+    sockets = await asyncio.to_thread(lambda: _get_store(user).upsert_socket(payload))
+    return {"sockets": sockets}
+
+
+@app.delete("/api/sockets/{socket_id}")
+async def delete_socket(socket_id: str, user: AuthUser = Depends(get_current_user)) -> dict[str, Any]:
+    sockets = await asyncio.to_thread(lambda: _get_store(user).delete_socket(socket_id))
+    return {"sockets": sockets}
+
+
+@app.post("/api/sockets/reset")
+async def reset_sockets(user: AuthUser = Depends(get_current_user)) -> dict[str, Any]:
+    sockets = await asyncio.to_thread(lambda: _get_store(user).reset_sockets())
+    return {"sockets": sockets}
+
+
+@app.get("/api/missions/current")
+async def current_mission(user: AuthUser = Depends(get_current_user)) -> dict[str, Any]:
+    return {
+        "mission": _LATEST_MISSIONS.get(user.uid),
+        "liveAgents": _build_live_summary(user.uid),
+    }
+
+
+@app.post("/api/missions/launch")
+async def launch_mission(body: MissionLaunchBody, user: AuthUser = Depends(get_current_user)) -> dict[str, Any]:
+    def _run():
+        store = _get_store(user)
+        vault = store.load_vault()
+        sockets = store.load_sockets()
+        sessions = store.list_chat_sessions(limit=50)
+        session = next((s for s in sessions if s["id"] == body.sessionId), None)
+        if session is None:
+            raise HTTPException(status_code=404, detail="Chat session not found.")
+
+        messages = list(session.get("messages") or [])
+        messages.append({"role": "user", "content": f"[Team Mission]\n{body.mission.strip()}"})
+        title = session.get("title") or "Team Mission"
+        if title in ("New Session", "New Executive Session"):
+            title = f"Mission: {body.mission.strip().splitlines()[0][:50]}"
+        session = store.save_chat_session(
+            session["id"],
+            title=title,
+            worker_model="Team Mission",
+            skill_id="",
+            messages=messages,
+            created_at=session.get("createdAt"),
+        )
+
+        def _on_socket_status(sid: str, phase: str, progress: int, summary: str, model_name: str) -> None:
+            _set_agent_state(
+                user.uid,
+                sid,
+                phase=phase,
+                progress=progress,
+                summary=summary,
+                model=model_name,
+            )
+
+        outcome = run_company_mission(
+            owner_id=user.uid,
+            mission=body.mission.strip(),
+            sockets=sockets,
+            selected_socket_ids=body.socketIds or None,
+            vault=vault,
+            auto_jev=body.autoJev,
+            max_revisions=body.maxRevisions,
+            on_status=_on_socket_status,
+            check_control=lambda sid: _pop_control(user.uid, sid),
+        )
+        if not outcome.ok:
+            raise HTTPException(status_code=400, detail=outcome.error or "Team mission failed.")
+
+        mission_record = {
+            "mission": outcome.mission,
+            "planSummary": outcome.plan_summary,
+            "plannerModel": outcome.planner_model,
+            "completedAt": time.strftime("%H:%M:%S"),
+            "tasks": [
+                {
+                    "socketId": t.socket_id,
+                    "socketName": t.socket_name,
+                    "model": t.model,
+                    "subtask": t.subtask,
+                    "ok": t.ok,
+                    "output": t.output[:2000],
+                }
+                for t in outcome.tasks
+            ],
+            "jevAudits": outcome.jev_audits,
+        }
+        _LATEST_MISSIONS[user.uid] = mission_record
+
+        worker_labels = ", ".join(f"{t.socket_name} ({t.model})" for t in outcome.tasks)
+        assistant_msg = {
+            "role": "assistant",
+            "content": outcome.final_output,
+            "meta": f"Team Mission · Planner: {outcome.planner_model} · {worker_labels}",
+            "model": f"Team ({len(outcome.tasks)} sockets)",
+            "reasoning": f"Plan: {outcome.plan_summary}\n\n" + "\n\n".join(
+                f"[{t.socket_name} · {t.model}]\nTask: {t.subtask}\nResult: {t.output[:900]}"
+                for t in outcome.tasks
+            ),
+            "trace": [],
+            "jev_audits": outcome.jev_audits,
+        }
+        messages.append(assistant_msg)
+        updated_session = store.save_chat_session(
+            session["id"],
+            title=title,
+            worker_model="Team Mission",
+            skill_id="",
+            messages=messages,
+            created_at=session.get("createdAt"),
+        )
+
+        saved_audits = []
+        for item in outcome.jev_audits:
+            if item.get("ok"):
+                saved_audits.append(
+                    store.add_audit_log(
+                        task=outcome.mission,
+                        worker_model=f"Team ({outcome.planner_model})",
+                        output=outcome.final_output,
+                        verdict=str(item.get("verdict", "UNKNOWN")),
+                        score=item.get("score"),
+                        grade=str(item.get("grade", "—")),
+                        rubric=item.get("rubric") if isinstance(item.get("rubric"), dict) else None,
+                        notes=str(item.get("report", "")),
+                        attempt=int(item.get("attempt", 1)),
+                    )
+                )
+
+        return {
+            "status": "completed",
+            "session": updated_session,
+            "mission": mission_record,
+            "auditsAdded": saved_audits,
+            "cloneStats": store.get_clone_readiness(),
+            "liveAgents": _build_live_summary(user.uid),
+        }
+
+    return await asyncio.to_thread(_run)
 
 
 # ---------- Sessions & Chat ----------
@@ -477,7 +669,28 @@ async def chat_execute(body: ChatExecuteBody, user: AuthUser = Depends(get_curre
             raise HTTPException(status_code=404, detail="Chat session not found.")
 
         skills = {s["id"]: s for s in store.list_skills()}
-        base_system_prompt = skills[body.skillId]["prompt"] if body.skillId in skills else DEFAULT_SYSTEM_PROMPT
+        sockets_by_id = {s["id"]: s for s in store.load_sockets()}
+        active_socket = sockets_by_id.get(body.socketId) if body.socketId else None
+
+        if active_socket and active_socket.get("mindset"):
+            base_system_prompt = str(active_socket["mindset"])
+            if body.skillId in skills:
+                base_system_prompt += "\n\n" + skills[body.skillId]["prompt"]
+        else:
+            base_system_prompt = skills[body.skillId]["prompt"] if body.skillId in skills else DEFAULT_SYSTEM_PROMPT
+
+        effective_worker_choice = (
+            str(active_socket["model"])
+            if active_socket and body.workerChoice == "Auto-Route" and active_socket.get("model")
+            else body.workerChoice
+        )
+        effective_tools = (
+            set(active_socket.get("tools") or [])
+            if active_socket and not body.allowedTools
+            else set(body.allowedTools)
+        )
+        effective_steps = int(active_socket["maxSteps"]) if active_socket else body.maxSteps
+        effective_approval = bool(active_socket["requireApproval"]) if active_socket else body.requireApproval
 
         messages = list(session.get("messages") or [])
         messages.append({"role": "user", "content": body.prompt})
@@ -488,7 +701,7 @@ async def chat_execute(body: ChatExecuteBody, user: AuthUser = Depends(get_curre
         session = store.save_chat_session(
             session["id"],
             title=title,
-            worker_model=body.workerChoice,
+            worker_model=effective_worker_choice,
             skill_id=body.skillId,
             messages=messages,
             created_at=session.get("createdAt"),
@@ -507,7 +720,7 @@ async def chat_execute(body: ChatExecuteBody, user: AuthUser = Depends(get_curre
             updated_session = store.save_chat_session(
                 session["id"],
                 title=title,
-                worker_model=body.workerChoice,
+                worker_model=effective_worker_choice,
                 skill_id=body.skillId,
                 messages=messages,
                 created_at=session.get("createdAt"),
@@ -522,8 +735,8 @@ async def chat_execute(body: ChatExecuteBody, user: AuthUser = Depends(get_curre
 
         chosen_model = (
             select_auto_route_model(body.prompt, vault)
-            if body.workerChoice == "Auto-Route"
-            else body.workerChoice
+            if effective_worker_choice == "Auto-Route"
+            else effective_worker_choice
         )
 
         live_snapshot = _build_live_summary(user.uid)
@@ -533,6 +746,7 @@ async def chat_execute(body: ChatExecuteBody, user: AuthUser = Depends(get_curre
             "If the user asks what the agents are doing or requests a status summary, use this live state directly."
         )
 
+        target_agent_key = active_socket["id"] if active_socket else "worker"
         _set_agent_state(
             user.uid,
             "orchestrator",
@@ -543,7 +757,7 @@ async def chat_execute(body: ChatExecuteBody, user: AuthUser = Depends(get_curre
         )
         _set_agent_state(
             user.uid,
-            "worker",
+            target_agent_key,
             phase="thinking",
             progress=20,
             summary=f"Analyzing task: {body.prompt.strip()[:90]}",
@@ -551,7 +765,7 @@ async def chat_execute(body: ChatExecuteBody, user: AuthUser = Depends(get_curre
         )
 
         def _on_status(agent_key: str, phase: str, progress: int, summary: str) -> None:
-            target_id = "worker" if agent_key == "tools" else agent_key
+            target_id = target_agent_key if agent_key in ("tools", "worker") else agent_key
             _set_agent_state(
                 user.uid,
                 target_id,
@@ -569,14 +783,14 @@ async def chat_execute(body: ChatExecuteBody, user: AuthUser = Depends(get_curre
                 user_order=body.prompt,
                 history=messages[:-1],
                 vault=vault,
-                allowed_tools=set(body.allowedTools) if body.agentMode else set(),
-                max_steps=body.maxSteps,
-                require_approval=body.requireApproval,
+                allowed_tools=effective_tools if body.agentMode else set(),
+                max_steps=effective_steps,
+                require_approval=effective_approval,
                 auto_jev=body.autoJev,
                 auto_revise=body.autoRevise,
                 max_revisions=body.maxRevisions,
                 on_status=_on_status,
-                check_control=lambda: _pop_control(user.uid, "worker"),
+                check_control=lambda: _pop_control(user.uid, target_agent_key),
             )
         except Exception:
             _set_agent_state(user.uid, "orchestrator", phase="ready", progress=100, summary="Ready for next order.")

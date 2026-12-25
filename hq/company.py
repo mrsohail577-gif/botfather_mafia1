@@ -1,0 +1,464 @@
+"""Plug-and-Play Modular Model Sockets & Multi-Agent Company Engine."""
+
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass, field
+from typing import Any
+
+from hq.agent import execute_order
+from hq.config import JEV_PROVIDER_NAME, sanitize_slug
+from hq.jev import run_jev_audit
+from hq.llm import call_worker, select_auto_route_model
+
+ALL_TOOLS = [
+    "workspace_list",
+    "workspace_read",
+    "workspace_write",
+    "web_search",
+    "http_fetch",
+    "python_exec",
+]
+
+SocketStatusHook = Callable[[str, str, int, str, str], None]
+SocketControlHook = Callable[[str], tuple[bool, str]]
+
+DEFAULT_SOCKETS: list[dict[str, Any]] = [
+    {
+        "id": "planner",
+        "name": "Planner Socket",
+        "category": "planning",
+        "role": "Mission Architect & Delegator",
+        "model": "Auto-Route",
+        "mindset": (
+            "You are the Principal Architect and Chief Planner for Botfather Mafia. "
+            "Break complex goals into crisp, non-overlapping specialist tasks with clear acceptance criteria. "
+            "Eliminate fluff, catch edge cases early, and synthesize final deliverables cleanly."
+        ),
+        "tools": ["workspace_list", "workspace_read", "web_search"],
+        "requireApproval": True,
+        "maxSteps": 4,
+        "enabled": True,
+        "builtin": True,
+        "protectedModel": False,
+    },
+    {
+        "id": "coder",
+        "name": "Coder Socket",
+        "category": "coding",
+        "role": "Senior Software Engineer",
+        "model": "Auto-Route",
+        "mindset": (
+            "You are the Lead Software Engineer for Botfather Mafia. "
+            "Write production-grade, secure, well-structured code with zero placeholder shortcuts. "
+            "Verify logic with sandboxed execution when helpful, explain key tradeoffs concisely, and avoid over-engineering."
+        ),
+        "tools": ["workspace_list", "workspace_read", "workspace_write", "python_exec"],
+        "requireApproval": True,
+        "maxSteps": 6,
+        "enabled": True,
+        "builtin": True,
+        "protectedModel": False,
+    },
+    {
+        "id": "researcher",
+        "name": "Researcher Socket",
+        "category": "research",
+        "role": "Evidence & Market Analyst",
+        "model": "Auto-Route",
+        "mindset": (
+            "You are the Intelligence & Research Lead for Botfather Mafia. "
+            "Verify facts using live web search and HTTP fetches, cite concrete evidence, flag uncertainty honestly, "
+            "and deliver structured, high-signal briefs."
+        ),
+        "tools": ["web_search", "http_fetch", "workspace_read"],
+        "requireApproval": True,
+        "maxSteps": 5,
+        "enabled": True,
+        "builtin": True,
+        "protectedModel": False,
+    },
+    {
+        "id": "strategist",
+        "name": "Strategist Socket",
+        "category": "strategy",
+        "role": "Executive Strategy & Writing",
+        "model": "Auto-Route",
+        "mindset": (
+            "You are the Chief Strategist for Botfather Mafia. "
+            "Deliver decisive product, business, and communication recommendations in crisp executive prose "
+            "with concrete next steps and zero corporate clichés."
+        ),
+        "tools": ["web_search", "workspace_read"],
+        "requireApproval": True,
+        "maxSteps": 4,
+        "enabled": True,
+        "builtin": True,
+        "protectedModel": False,
+    },
+    {
+        "id": "voice",
+        "name": "Voice Socket",
+        "category": "voice",
+        "role": "Speak & Listen Conversational Mode",
+        "model": "Auto-Route",
+        "mindset": (
+            "You are speaking aloud to the owner of Botfather Mafia in Speak & Listen voice mode. "
+            "Keep replies natural, direct, and easy to listen to (2 to 5 crisp sentences unless detail is requested). "
+            "Avoid markdown tables, raw URLs, or noisy formatting."
+        ),
+        "tools": ["web_search", "workspace_list", "workspace_read"],
+        "requireApproval": True,
+        "maxSteps": 4,
+        "enabled": True,
+        "builtin": True,
+        "protectedModel": False,
+    },
+    {
+        "id": "jev",
+        "name": "Jev Judge Socket",
+        "category": "judge",
+        "role": "4-Axis Supreme Quality Reviewer",
+        "model": f"Custom: {JEV_PROVIDER_NAME}",
+        "mindset": (
+            "Independent 4-axis evaluator grading Accuracy, Completeness, Clarity, and Safety. "
+            "Triggers automatic worker revision whenever a deliverable receives VERDICT: FAIL."
+        ),
+        "tools": [],
+        "requireApproval": True,
+        "maxSteps": 2,
+        "enabled": True,
+        "builtin": True,
+        "protectedModel": True,
+    },
+]
+
+
+def normalize_socket_item(raw: dict[str, Any], *, builtin_default: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Validate and normalize a single plug-and-play model socket."""
+    base = dict(builtin_default or {})
+    sid = sanitize_slug(str(raw.get("id") or base.get("id") or raw.get("name") or "worker"))[:48]
+    is_jev = sid == "jev"
+    name = str(raw.get("name") or base.get("name") or sid.replace("_", " ").title()).strip()[:80]
+    role = str(raw.get("role") or base.get("role") or "Custom Specialist").strip()[:120]
+    category = str(raw.get("category") or base.get("category") or "custom").strip().lower()[:32]
+    if category not in ("planning", "coding", "research", "strategy", "voice", "judge", "custom"):
+        category = "custom"
+
+    model = (
+        f"Custom: {JEV_PROVIDER_NAME}"
+        if is_jev
+        else str(raw.get("model") or base.get("model") or "Auto-Route").strip()[:120]
+    )
+    mindset = str(raw.get("mindset") if "mindset" in raw else base.get("mindset") or "").strip()[:16000]
+    raw_tools = raw.get("tools") if isinstance(raw.get("tools"), list) else base.get("tools", [])
+    tools = [str(t) for t in raw_tools if str(t) in ALL_TOOLS]
+    if is_jev:
+        tools = []
+
+    try:
+        max_steps = max(1, min(10, int(raw.get("maxSteps", base.get("maxSteps", 5)))))
+    except (TypeError, ValueError):
+        max_steps = 5
+
+    return {
+        "id": sid,
+        "name": name,
+        "category": category,
+        "role": role,
+        "model": model,
+        "mindset": mindset,
+        "tools": tools,
+        "requireApproval": bool(raw.get("requireApproval", base.get("requireApproval", True))),
+        "maxSteps": max_steps,
+        "enabled": bool(raw.get("enabled", base.get("enabled", True))),
+        "builtin": bool(base.get("builtin", False)),
+        "protectedModel": is_jev,
+    }
+
+
+def normalize_sockets(saved: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    """Merge saved owner socket configs with built-in defaults, preserving custom sockets."""
+    defaults_by_id = {s["id"]: s for s in DEFAULT_SOCKETS}
+    saved_by_id: dict[str, dict[str, Any]] = {}
+    custom_order: list[str] = []
+
+    for item in saved or []:
+        if not isinstance(item, dict):
+            continue
+        sid = sanitize_slug(str(item.get("id") or item.get("name") or ""))[:48]
+        if not sid:
+            continue
+        saved_by_id[sid] = item
+        if sid not in defaults_by_id and sid not in custom_order:
+            custom_order.append(sid)
+
+    result: list[dict[str, Any]] = []
+    for base in DEFAULT_SOCKETS:
+        sid = base["id"]
+        result.append(normalize_socket_item(saved_by_id.get(sid, base), builtin_default=base))
+    for cid in custom_order:
+        result.append(normalize_socket_item(saved_by_id[cid], builtin_default=None))
+    return result
+
+
+@dataclass
+class MissionTaskResult:
+    socket_id: str
+    socket_name: str
+    model: str
+    subtask: str
+    ok: bool
+    output: str
+    trace: list[dict[str, Any]] = field(default_factory=list)
+
+
+@dataclass
+class MissionOutcome:
+    ok: bool
+    mission: str
+    plan_summary: str
+    final_output: str
+    planner_model: str
+    tasks: list[MissionTaskResult] = field(default_factory=list)
+    jev_audits: list[dict[str, Any]] = field(default_factory=list)
+    error: str = ""
+
+
+def _resolve_socket_model(socket: dict[str, Any], prompt: str, vault: dict[str, Any]) -> str:
+    chosen = str(socket.get("model") or "Auto-Route").strip()
+    if not chosen or chosen == "Auto-Route":
+        return select_auto_route_model(prompt, vault)
+    return chosen
+
+
+def _parse_plan_json(raw_text: str, active_workers: list[dict[str, Any]], mission: str) -> tuple[str, list[tuple[dict[str, Any], str]]]:
+    """Parse planner JSON subtasks with a safe fallback across active worker sockets."""
+    by_id = {w["id"]: w for w in active_workers}
+    match = re.search(r"\{[\s\S]*\}", raw_text or "")
+    if match:
+        try:
+            data = json.loads(match.group(0))
+            summary = str(data.get("planSummary") or "Decomposed mission across active specialist sockets.").strip()
+            raw_tasks = data.get("tasks")
+            if isinstance(raw_tasks, list):
+                parsed: list[tuple[dict[str, Any], str]] = []
+                for entry in raw_tasks[:4]:
+                    if not isinstance(entry, dict):
+                        continue
+                    sid = sanitize_slug(str(entry.get("socketId") or ""))
+                    sub = str(entry.get("subtask") or "").strip()
+                    if sid in by_id and sub:
+                        parsed.append((by_id[sid], sub))
+                if parsed:
+                    return summary, parsed
+        except json.JSONDecodeError:
+            pass
+
+    # Deterministic fallback: assign tailored slices to the first 1-2 selected workers
+    fallback_tasks = [
+        (w, f"As {w['name']} ({w['role']}), deliver your specialized contribution for:\n{mission}")
+        for w in active_workers[:3]
+    ]
+    return "Assigned mission slices directly to selected specialist sockets.", fallback_tasks
+
+
+def run_company_mission(
+    *,
+    owner_id: str,
+    mission: str,
+    sockets: list[dict[str, Any]],
+    selected_socket_ids: list[str] | None,
+    vault: dict[str, Any],
+    auto_jev: bool = True,
+    max_revisions: int = 2,
+    on_status: SocketStatusHook | None = None,
+    check_control: SocketControlHook | None = None,
+) -> MissionOutcome:
+    """Execute a Plug-and-Play Multi-Agent Company Mission across customized sockets."""
+    by_id = {s["id"]: s for s in sockets}
+    planner = by_id.get("planner") or DEFAULT_SOCKETS[0]
+    jev_socket = by_id.get("jev") or DEFAULT_SOCKETS[-1]
+
+    # Select participating worker sockets (exclude planner/jev/voice unless explicitly requested)
+    if selected_socket_ids:
+        workers = [by_id[sid] for sid in selected_socket_ids if sid in by_id and sid not in ("jev",)]
+    else:
+        workers = [
+            s for s in sockets
+            if s.get("enabled") and s["id"] not in ("planner", "jev", "voice")
+        ]
+    if not workers:
+        workers = [by_id.get("coder") or DEFAULT_SOCKETS[1]]
+
+    planner_model = _resolve_socket_model(planner, mission, vault)
+    if on_status:
+        on_status("planner", "thinking", 15, f"Decomposing mission across {len(workers)} socket(s)...", planner_model)
+
+    roster_desc = "\n".join(
+        f"- socketId: `{w['id']}` | Name: {w['name']} | Role: {w['role']}"
+        for w in workers
+    )
+    plan_prompt = (
+        f"MISSION:\n{mission}\n\n"
+        f"AVAILABLE PLUGGED-IN WORKER SOCKETS:\n{roster_desc}\n\n"
+        "Return strictly a JSON object (no extra commentary) with:\n"
+        '{"planSummary": "1-sentence plan", "tasks": [{"socketId": "<id>", "subtask": "<clear actionable brief>"}]}\n'
+        "Assign 1 to 3 high-value subtasks using only the listed socketIds."
+    )
+    plan_res = call_worker(planner_model, planner["mindset"], plan_prompt, vault)
+    if not plan_res.ok:
+        return MissionOutcome(
+            ok=False,
+            mission=mission,
+            plan_summary="",
+            final_output="",
+            planner_model=planner_model,
+            error=plan_res.error,
+        )
+
+    plan_summary, assignments = _parse_plan_json(plan_res.content, workers, mission)
+    if on_status:
+        on_status("planner", "running", 35, f"Delegated {len(assignments)} task(s): {plan_summary[:90]}", planner_model)
+
+    def _run_one(worker: dict[str, Any], subtask: str) -> MissionTaskResult:
+        sid = worker["id"]
+        w_model = _resolve_socket_model(worker, subtask, vault)
+        if on_status:
+            on_status(sid, "thinking", 25, f"{worker['name']} working: {subtask[:85]}", w_model)
+
+        # In parallel company mode, keep toolset safe/read-only so background workers never block mid-thread
+        safe_tools = set(worker.get("tools") or []) - {"workspace_write", "python_exec"}
+        outcome = execute_order(
+            owner_id=owner_id,
+            model_label=w_model,
+            base_system_prompt=worker.get("mindset") or f"You are {worker['name']}.",
+            user_order=subtask,
+            history=[],
+            vault=vault,
+            allowed_tools=safe_tools,
+            max_steps=min(4, int(worker.get("maxSteps") or 4)),
+            require_approval=True,
+            auto_jev=False,
+            auto_revise=False,
+            on_status=(
+                lambda _k, ph, pct, msg: on_status(sid, ph, min(90, pct), msg, w_model)
+                if on_status
+                else None
+            ),
+            check_control=(lambda: check_control(sid)) if check_control else None,
+        )
+        if on_status:
+            on_status(
+                sid,
+                "completed" if outcome.ok else "idle",
+                100 if outcome.ok else 0,
+                f"Delivered contribution ({len(outcome.trace)} tool step(s))." if outcome.ok else f"Stopped: {outcome.error[:70]}",
+                w_model,
+            )
+        return MissionTaskResult(
+            socket_id=sid,
+            socket_name=worker["name"],
+            model=w_model,
+            subtask=subtask,
+            ok=outcome.ok,
+            output=outcome.content if outcome.ok else f"[Worker error: {outcome.error}]",
+            trace=outcome.trace,
+        )
+
+    results: list[MissionTaskResult] = []
+    with ThreadPoolExecutor(max_workers=min(3, max(1, len(assignments)))) as pool:
+        futures = [pool.submit(_run_one, w, sub) for w, sub in assignments]
+        for fut in as_completed(futures):
+            results.append(fut.result())
+
+    if on_status:
+        on_status("planner", "thinking", 78, "Consolidating all specialist outputs into final deliverable...", planner_model)
+
+    worker_sections = "\n\n".join(
+        f"### {r.socket_name} ({r.model})\nTask: {r.subtask}\n\n{r.output}"
+        for r in results
+    )
+    synth_prompt = (
+        f"ORIGINAL MISSION:\n{mission}\n\n"
+        f"SPECIALIST SOCKET OUTPUTS:\n{worker_sections}\n\n"
+        "Synthesize these specialist findings into one cohesive, executive-ready final answer."
+    )
+    synth_res = call_worker(planner_model, planner["mindset"], synth_prompt, vault)
+    final_text = synth_res.content if synth_res.ok else worker_sections
+
+    # Optional Jev Supreme Judge consolidation audit
+    audits: list[dict[str, Any]] = []
+    use_jev = auto_jev and bool(jev_socket.get("enabled", True))
+    if use_jev:
+        max_attempts = 1 + max(1, min(int(max_revisions), 3))
+        for attempt in range(1, max_attempts + 1):
+            if on_status:
+                on_status(
+                    "jev",
+                    "auditing",
+                    min(96, 84 + attempt * 4),
+                    f"Jev reviewing consolidated mission output (pass {attempt}/{max_attempts})...",
+                    f"Custom: {JEV_PROVIDER_NAME}",
+                )
+            verdict = run_jev_audit(mission, final_text, vault, attempt=attempt)
+            if not verdict.ok:
+                audits.append(
+                    {
+                        "attempt": attempt,
+                        "verdict": "UNKNOWN",
+                        "score": None,
+                        "grade": "—",
+                        "rubric": {},
+                        "report": verdict.error,
+                        "ok": False,
+                    }
+                )
+                break
+            audits.append(
+                {
+                    "attempt": attempt,
+                    "verdict": verdict.verdict,
+                    "score": verdict.score,
+                    "grade": verdict.grade,
+                    "rubric": verdict.rubric,
+                    "report": verdict.report,
+                    "ok": True,
+                }
+            )
+            if verdict.verdict != "FAIL" or attempt >= max_attempts:
+                break
+            rev = call_worker(
+                planner_model,
+                planner["mindset"],
+                f"MISSION:\n{mission}\n\nPREVIOUS CONSOLIDATED OUTPUT:\n{final_text}\n\nJEV FEEDBACK:\n{verdict.report}\n\nRevise completely to fix every issue.",
+                vault,
+            )
+            if not rev.ok:
+                break
+            final_text = rev.content
+
+    if on_status:
+        on_status("planner", "ready", 100, f"Mission completed across {len(results)} socket(s).", planner_model)
+        if audits and audits[-1].get("ok"):
+            last_a = audits[-1]
+            on_status(
+                "jev",
+                "completed",
+                100,
+                f"Mission verdict: {last_a.get('verdict')} ({last_a.get('score', '—')}/10).",
+                f"Custom: {JEV_PROVIDER_NAME}",
+            )
+
+    return MissionOutcome(
+        ok=True,
+        mission=mission,
+        plan_summary=plan_summary,
+        final_output=final_text,
+        planner_model=planner_model,
+        tasks=results,
+        jev_audits=audits,
+    )

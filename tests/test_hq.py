@@ -148,6 +148,30 @@ class HQCoreTests(unittest.TestCase):
         self.assertEqual(worker["progress"], 45)
         self.assertEqual(worker["phase"], "thinking")
 
+        # Verify socket & mission endpoints enforce single-user auth
+        self.assertEqual(client.get("/api/sockets").status_code, 401)
+        self.assertEqual(client.post("/api/missions/launch", json={"sessionId": "s1", "mission": "hi"}).status_code, 401)
+
+    def test_plug_and_play_sockets_normalization(self) -> None:
+        from hq.company import DEFAULT_SOCKETS, normalize_sockets
+
+        defaults = normalize_sockets([])
+        self.assertEqual(len(defaults), len(DEFAULT_SOCKETS))
+
+        custom_list = normalize_sockets([
+            {"id": "coder", "name": "Coder Socket", "model": "OpenAI GPT-4.1", "mindset": "Rust & Python focus", "tools": ["python_exec", "invalid_tool"]},
+            {"id": "jev", "name": "Jev Judge Socket", "model": "OpenAI GPT-4o"},  # Jev model remains protected
+            {"id": "security_lead", "name": "Security Lead", "role": "AppSec", "model": "Claude Sonnet 4", "mindset": "Audit everything", "tools": ["workspace_read"]},
+        ])
+        by_id = {s["id"]: s for s in custom_list}
+        self.assertEqual(by_id["coder"]["model"], "OpenAI GPT-4.1")
+        self.assertEqual(by_id["coder"]["tools"], ["python_exec"])
+        self.assertEqual(by_id["jev"]["model"], f"Custom: {JEV_PROVIDER_NAME}")
+        self.assertTrue(by_id["jev"]["protectedModel"])
+        self.assertIn("security_lead", by_id)
+        self.assertFalse(by_id["security_lead"]["builtin"])
+        self.assertEqual(by_id["security_lead"]["model"], "Claude Sonnet 4")
+
 
 if __name__ == "__main__":
     unittest.main()

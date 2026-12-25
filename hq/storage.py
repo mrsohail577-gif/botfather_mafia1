@@ -321,6 +321,53 @@ class HQStore:
 
         return _txn(transaction)
 
+    # ---------- Plug-and-Play Model Sockets ----------
+
+    def load_sockets(self) -> list[dict[str, Any]]:
+        from hq.company import normalize_sockets
+
+        doc = self.db.collection("sockets").document(self.owner_id).get()
+        if not doc.exists:
+            return normalize_sockets([])
+        data = doc.to_dict() or {}
+        if data.get("ownerId") != self.owner_id:
+            return normalize_sockets([])
+        items = data.get("items")
+        return normalize_sockets(items if isinstance(items, list) else [])
+
+    def save_sockets(self, sockets: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        from hq.company import normalize_sockets
+
+        normalized = normalize_sockets(sockets)
+        self.db.collection("sockets").document(self.owner_id).set(
+            {
+                "ownerId": self.owner_id,
+                "items": normalized,
+                "updatedAt": utc_now_iso(),
+            }
+        )
+        return normalized
+
+    def upsert_socket(self, socket_data: dict[str, Any]) -> list[dict[str, Any]]:
+        from hq.company import normalize_socket_item
+
+        current = self.load_sockets()
+        builtin_map = {s["id"]: s for s in current if s.get("builtin")}
+        sid = sanitize_slug(str(socket_data.get("id") or socket_data.get("name") or "worker"))[:48]
+        item = normalize_socket_item({**socket_data, "id": sid}, builtin_default=builtin_map.get(sid))
+        updated = [item if s["id"] == item["id"] else s for s in current]
+        if not any(s["id"] == item["id"] for s in current):
+            updated.append(item)
+        return self.save_sockets(updated)
+
+    def delete_socket(self, socket_id: str) -> list[dict[str, Any]]:
+        current = self.load_sockets()
+        remaining = [s for s in current if s["id"] != socket_id or s.get("builtin")]
+        return self.save_sockets(remaining)
+
+    def reset_sockets(self) -> list[dict[str, Any]]:
+        return self.save_sockets([])
+
     # ---------- Personal 2B-4B Clone Readiness & Export ----------
 
     def get_clone_readiness(self) -> dict[str, Any]:
@@ -340,20 +387,23 @@ class HQStore:
             "totalSkills": len(skills),
         }
 
-    def export_clone_jsonl(self) -> str:
+    def export_clone_jsonl(self, min_score: float = 0.0) -> str:
         audits = self.list_audit_logs(limit=500)
         lines: list[str] = []
         for a in audits:
             if a.get("verdict") != "PASS":
                 continue
+            sc = a.get("score")
+            if min_score > 0 and isinstance(sc, (int, float)) and float(sc) < min_score:
+                continue
             record = {
                 "messages": [
-                    {"role": "system", "content": "You are the personalized executive AI clone for Botfather Mafia HQ."},
+                    {"role": "system", "content": "You are the personalized executive AI clone for Botfather Mafia."},
                     {"role": "user", "content": str(a.get("task") or "")},
                     {"role": "assistant", "content": str(a.get("output") or "")},
                 ],
                 "meta": {
-                    "score": a.get("score"),
+                    "score": sc,
                     "grade": a.get("grade"),
                     "workerModel": a.get("workerModel"),
                     "createdAt": a.get("createdAt"),
