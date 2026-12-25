@@ -35,10 +35,19 @@ fi
   --java "$OUT_DIR/gen" \
   "$OUT_DIR/compiled/res.zip"
 
-# 3. Compile Java -> DEX
+# 3. Generate AIDL Java stubs & compile Java -> DEX
+mkdir -p "$OUT_DIR/gen"
+FRAMEWORK_AIDL="$SDK/platforms/android-35/framework.aidl"
+"$BUILD_TOOLS/aidl" -p"$FRAMEWORK_AIDL" -I"$ROOT_DIR/aidl" -o"$OUT_DIR/gen" \
+  "$ROOT_DIR/aidl/android/support/customtabs/ICustomTabsCallback.aidl"
+"$BUILD_TOOLS/aidl" -p"$FRAMEWORK_AIDL" -I"$ROOT_DIR/aidl" -o"$OUT_DIR/gen" \
+  "$ROOT_DIR/aidl/android/support/customtabs/ICustomTabsService.aidl"
+
 javac --release 11 -cp "$PLATFORM_JAR" -d "$OUT_DIR/classes" \
   "$ROOT_DIR/src/com/botfather/mafia/MainActivity.java" \
-  "$OUT_DIR/gen/com/botfather/mafia/R.java"
+  "$OUT_DIR/gen/com/botfather/mafia/R.java" \
+  "$OUT_DIR/gen/android/support/customtabs/ICustomTabsCallback.java" \
+  "$OUT_DIR/gen/android/support/customtabs/ICustomTabsService.java"
 
 "$BUILD_TOOLS/d8" --lib "$PLATFORM_JAR" --output "$OUT_DIR/dex" \
   $(find "$OUT_DIR/classes" -name "*.class")
