@@ -422,6 +422,30 @@ async def create_socket(body: SocketUpsertBody, user: AuthUser = Depends(get_cur
     return {"sockets": sockets}
 
 
+class SocketBulkAssignBody(BaseModel):
+    assignments: dict[str, str] = Field(default_factory=dict)
+
+
+@app.put("/api/sockets/bulk")
+async def bulk_assign_sockets(
+    body: SocketBulkAssignBody, user: AuthUser = Depends(get_current_user)
+) -> dict[str, Any]:
+    def _run():
+        store = _get_store(user)
+        current = store.load_sockets()
+        updated = []
+        for sock in current:
+            sid = sock["id"]
+            if sid in body.assignments and not sock.get("protectedModel"):
+                next_model = str(body.assignments[sid] or "").strip()[:120]
+                if next_model:
+                    sock = {**sock, "model": next_model}
+            updated.append(sock)
+        return {"sockets": store.save_sockets(updated)}
+
+    return await asyncio.to_thread(_run)
+
+
 @app.put("/api/sockets/{socket_id}")
 async def update_socket(
     socket_id: str, body: SocketUpsertBody, user: AuthUser = Depends(get_current_user)

@@ -1,5 +1,9 @@
 import React, { useState } from 'react';
 import {
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Lightbulb,
   Play,
   Plug,
   Plus,
@@ -16,12 +20,14 @@ import type {
   LiveAgentSnapshot,
   MissionRecord,
   ModelSocket,
+  ProviderStatus,
 } from '../types';
 
 interface Props {
   token: string;
   sockets: ModelSocket[];
   models: string[];
+  providers: ProviderStatus[];
   activeSessionId: string;
   latestMission?: MissionRecord | null;
   onSocketsChange: (sockets: ModelSocket[]) => void;
@@ -44,20 +50,125 @@ const ALL_TOOLS = [
   { key: 'python_exec', label: 'Python' },
 ];
 
+interface SocketPreset {
+  id: string;
+  name: string;
+  tier: string;
+  spendNote: string;
+  summary: string;
+  assignments: Record<string, string>;
+}
+
+const MODEL_PRESETS: SocketPreset[] = [
+  {
+    id: 'ultra-budget',
+    name: 'Ultra-Budget & Fast',
+    tier: 'Lowest Cost · ~80% Savings',
+    spendNote: 'Best daily driver',
+    summary:
+      'Pairs DeepSeek V3 for coding/writing with Gemini 2.5 Flash for planning, web research, and instant voice replies. Jev still guards quality.',
+    assignments: {
+      planner: 'Gemini 2.5 Flash',
+      coder: 'DeepSeek-Chat (V3)',
+      researcher: 'Gemini 2.5 Flash',
+      strategist: 'DeepSeek-Chat (V3)',
+      voice: 'Gemini 2.5 Flash',
+    },
+  },
+  {
+    id: 'balanced-exec',
+    name: 'Balanced Executive',
+    tier: 'Recommended · Best ROI',
+    spendNote: 'High reasoning, controlled spend',
+    summary:
+      'Uses DeepSeek R1 to think through complex architecture, DeepSeek V3 for clean fast code, Gemini Flash for live search & voice, and Claude Sonnet 4 for strategy.',
+    assignments: {
+      planner: 'DeepSeek-Reasoner (R1)',
+      coder: 'DeepSeek-Chat (V3)',
+      researcher: 'Gemini 2.5 Flash',
+      strategist: 'Claude Sonnet 4',
+      voice: 'Gemini 2.5 Flash',
+    },
+  },
+  {
+    id: 'flagship-power',
+    name: 'Maximum Flagship Power',
+    tier: 'Peak Accuracy · Mission-Critical',
+    spendNote: 'Highest capability',
+    summary:
+      'Plugs flagship frontier models across every socket for heavy refactors, deep multi-document research, and executive deliverables.',
+    assignments: {
+      planner: 'Gemini 2.5 Pro',
+      coder: 'Claude Sonnet 4',
+      researcher: 'Gemini 2.5 Pro',
+      strategist: 'OpenAI GPT-4.1',
+      voice: 'OpenAI GPT-4o',
+    },
+  },
+];
+
+const SOCKET_OPTIMIZATION_GUIDE = [
+  {
+    socket: 'Planner Socket',
+    budgetPick: 'Gemini 2.5 Flash / DeepSeek-Reasoner (R1)',
+    powerPick: 'Gemini 2.5 Pro',
+    why: 'Strong structured decomposition & edge-case checks before any worker spends tokens.',
+  },
+  {
+    socket: 'Coder Socket',
+    budgetPick: 'DeepSeek-Chat (V3)',
+    powerPick: 'Claude Sonnet 4 / OpenAI GPT-4.1',
+    why: 'DeepSeek V3 handles 90% of coding at ~10–20× lower cost; swap in Sonnet/GPT-4.1 for tough multi-file refactors.',
+  },
+  {
+    socket: 'Researcher Socket',
+    budgetPick: 'Gemini 2.5 Flash',
+    powerPick: 'Gemini 2.5 Pro',
+    why: 'Huge context window digests long web results and API responses rapidly at minimal token cost.',
+  },
+  {
+    socket: 'Strategist Socket',
+    budgetPick: 'DeepSeek-Chat (V3)',
+    powerPick: 'Claude Sonnet 4 / OpenAI GPT-4o',
+    why: 'Clean executive writing & sharp decision frameworks without generic filler.',
+  },
+  {
+    socket: 'Voice Socket',
+    budgetPick: 'Gemini 2.5 Flash',
+    powerPick: 'OpenAI GPT-4o',
+    why: 'Fastest time-to-first-token keeps Speak & Listen replies feeling immediate and conversational.',
+  },
+  {
+    socket: 'Jev Judge Socket',
+    budgetPick: 'Jev (TypeSafe AI) · Protected',
+    powerPick: 'Jev (TypeSafe AI) · Protected',
+    why: 'Acts as your independent 4-axis quality net—lets budget workers ship flagship-grade outputs via auto-revise.',
+  },
+];
+
+function providerForModel(model: string): string {
+  if (model.startsWith('DeepSeek')) return 'DeepSeek';
+  if (model.startsWith('Gemini')) return 'Gemini';
+  if (model.startsWith('OpenAI')) return 'OpenAI';
+  if (model.startsWith('Claude')) return 'Claude';
+  return '';
+}
+
 /**
- * Plug-and-Play Modular Model Socket Rack + Multi-Agent Company Mission Launcher.
- * Hot-swap any model, edit any mindset prompt, toggle tools/approvals, or add unlimited custom sockets.
+ * Plug-and-Play Modular Model Socket Rack + Collapsed Model Suggestions + Multi-Agent Company Mission Launcher.
  */
 export const SocketsView: React.FC<Props> = ({
   token,
   sockets,
   models,
+  providers,
   activeSessionId,
   latestMission,
   onSocketsChange,
   onUseSocketInChat,
   onMissionComplete,
 }) => {
+  const [showSuggestions, setShowSuggestions] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draft, setDraft] = useState<ModelSocket | null>(null);
   const [showNew, setShowNew] = useState(false);
@@ -82,6 +193,46 @@ export const SocketsView: React.FC<Props> = ({
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
+
+  const onlineProviders = new Set(providers.filter((p) => p.online).map((p) => p.name));
+
+  const isModelReady = (modelLabel: string) => {
+    const prov = providerForModel(modelLabel);
+    if (!prov) return true;
+    return onlineProviders.has(prov);
+  };
+
+  const handleApplyPreset = async (preset: SocketPreset) => {
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      const res = await apiFetch<{ sockets: ModelSocket[] }>('/api/sockets/bulk', token, {
+        method: 'PUT',
+        body: JSON.stringify({ assignments: preset.assignments }),
+      });
+      onSocketsChange(res.sockets);
+
+      const missing = Array.from(
+        new Set(
+          Object.values(preset.assignments)
+            .map((m) => providerForModel(m))
+            .filter((p) => p && !onlineProviders.has(p))
+        )
+      );
+      if (missing.length > 0) {
+        setNotice(
+          `Applied "${preset.name}" across your sockets. Add keys in Master Vault for ${missing.join(', ')} to activate those endpoints.`
+        );
+      } else {
+        setNotice(`Applied "${preset.name}" across all sockets — every assigned provider is connected.`);
+      }
+    } catch (err: unknown) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const handleQuickModelSwap = async (socket: ModelSocket, nextModel: string) => {
     if (socket.protectedModel) return;
@@ -256,6 +407,16 @@ export const SocketsView: React.FC<Props> = ({
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           <button
             type="button"
+            className={`btn-3d btn-3d-sm ${showSuggestions ? 'btn-3d-pine' : ''}`}
+            aria-expanded={showSuggestions}
+            onClick={() => setShowSuggestions((v) => !v)}
+          >
+            <Lightbulb size={15} />
+            <span>Suggestions</span>
+            {showSuggestions ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+          </button>
+          <button
+            type="button"
             className="btn-3d btn-3d-orange btn-3d-sm"
             onClick={() => setShowNew((v) => !v)}
           >
@@ -274,6 +435,136 @@ export const SocketsView: React.FC<Props> = ({
 
       {notice && <div className="studio-notice pine"><span>{notice}</span></div>}
       {error && <div className="studio-notice warm" role="alert"><span>{error}</span></div>}
+
+      {/* Collapsed-by-Default Model Efficiency & Budget Suggestions Drawer */}
+      {showSuggestions && (
+        <section
+          className="card-3d"
+          aria-label="Model efficiency and budget suggestions"
+          style={{ display: 'grid', gap: 20, animation: 'bm-pop-in 0.24s var(--ed-ease)' }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, flexWrap: 'wrap' }}>
+            <div>
+              <strong style={{ fontFamily: 'var(--font-display)', fontSize: '1.08rem', color: 'var(--ink-strong)' }}>
+                Best Model Combinations — Performance &amp; Budget Presets
+              </strong>
+              <div style={{ fontSize: '0.86rem', color: 'var(--ink-muted)', marginTop: 4 }}>
+                Plug specialized models into each socket to get flagship-level output while cutting API spend by up to 80%.
+                Click any preset to apply it across your rack in one tap.
+              </div>
+            </div>
+            <span className="status-badge active">
+              {onlineProviders.size} provider{onlineProviders.size === 1 ? '' : 's'} connected
+            </span>
+          </div>
+
+          {/* 3 One-Click Preset Cards */}
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 14 }}>
+            {MODEL_PRESETS.map((preset) => (
+              <div
+                key={preset.id}
+                style={{
+                  padding: '16px 18px',
+                  borderRadius: 14,
+                  border: '1px solid var(--ed-line)',
+                  background: 'var(--surface-subtle)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 10,
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                  <strong style={{ fontFamily: 'var(--font-display)', fontSize: '0.98rem', color: 'var(--ink-strong)' }}>
+                    {preset.name}
+                  </strong>
+                  <span style={{ fontSize: '0.72rem', fontWeight: 700, color: preset.id === 'balanced-exec' ? 'var(--sage)' : 'var(--amber)' }}>
+                    {preset.spendNote}
+                  </span>
+                </div>
+                <div style={{ fontSize: '0.76rem', fontWeight: 600, color: 'var(--ink-soft)' }}>
+                  {preset.tier}
+                </div>
+                <p style={{ margin: 0, fontSize: '0.82rem', lineHeight: 1.5, color: 'var(--ink-muted)' }}>
+                  {preset.summary}
+                </p>
+
+                <div style={{ display: 'grid', gap: 5, paddingTop: 8, borderTop: '1px solid var(--ed-line)' }}>
+                  {Object.entries(preset.assignments).map(([sid, modelLabel]) => {
+                    const ready = isModelReady(modelLabel);
+                    return (
+                      <div
+                        key={sid}
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          gap: 8,
+                          fontSize: '0.78rem',
+                        }}
+                      >
+                        <span style={{ color: 'var(--ink-soft)', textTransform: 'capitalize' }}>{sid}</span>
+                        <span
+                          style={{
+                            fontFamily: 'var(--ed-font-mono)',
+                            fontSize: '0.74rem',
+                            color: ready ? 'var(--ink-strong)' : 'var(--amber)',
+                          }}
+                          title={ready ? 'Connected in Vault' : 'Add provider key in Master Vault'}
+                        >
+                          {modelLabel}
+                          {!ready ? ' · Key' : ''}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div style={{ marginTop: 'auto', paddingTop: 6 }}>
+                  <button
+                    type="button"
+                    className={`btn-3d btn-3d-sm ${preset.id === 'balanced-exec' ? 'btn-3d-orange' : ''}`}
+                    style={{ width: '100%' }}
+                    disabled={busy}
+                    onClick={() => void handleApplyPreset(preset)}
+                  >
+                    <Check size={14} /> Apply {preset.name}
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {/* Per-Socket Budget vs Flagship Reference */}
+          <div style={{ display: 'grid', gap: 8 }}>
+            <div style={{ fontSize: '0.82rem', fontWeight: 700, color: 'var(--ink-strong)' }}>
+              Why Each Model Wins Its Socket
+            </div>
+            <div style={{ display: 'grid', borderTop: '1px solid var(--ed-line)' }}>
+              {SOCKET_OPTIMIZATION_GUIDE.map((row) => (
+                <div
+                  key={row.socket}
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
+                    gap: 10,
+                    padding: '10px 0',
+                    borderBottom: '1px solid var(--ed-line)',
+                    fontSize: '0.82rem',
+                    alignItems: 'baseline',
+                  }}
+                >
+                  <strong style={{ color: 'var(--ink-strong)' }}>{row.socket}</strong>
+                  <div style={{ display: 'grid', gap: 2 }}>
+                    <span style={{ color: 'var(--sage)', fontWeight: 600 }}>Budget: {row.budgetPick}</span>
+                    <span style={{ color: 'var(--ink-soft)', fontSize: '0.76rem' }}>Power: {row.powerPick}</span>
+                  </div>
+                  <span style={{ color: 'var(--ink-muted)', lineHeight: 1.45 }}>{row.why}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        </section>
+      )}
 
       {/* Create Unlimited Custom Socket Form */}
       {showNew && (

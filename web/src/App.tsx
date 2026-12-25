@@ -358,6 +358,7 @@ export const App: React.FC = () => {
             token={idToken}
             sockets={data.sockets || []}
             models={data.models}
+            providers={data.providers}
             activeSessionId={activeSessionId || data.sessions[0]?.id || ''}
             latestMission={data.latestMission}
             onSocketsChange={(sockets) => setData((prev) => (prev ? { ...prev, sockets } : prev))}

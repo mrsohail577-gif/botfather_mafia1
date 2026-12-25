@@ -150,6 +150,7 @@ class HQCoreTests(unittest.TestCase):
 
         # Verify socket & mission endpoints enforce single-user auth
         self.assertEqual(client.get("/api/sockets").status_code, 401)
+        self.assertEqual(client.put("/api/sockets/bulk", json={"assignments": {"coder": "DeepSeek-Chat (V3)"}}).status_code, 401)
         self.assertEqual(client.post("/api/missions/launch", json={"sessionId": "s1", "mission": "hi"}).status_code, 401)
 
         # Verify Android TWA Digital Asset Links, Service Worker & signed APK download
