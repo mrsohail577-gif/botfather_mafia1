@@ -76,8 +76,12 @@ def _run_tool_loop(
     start_step: int = 1,
     on_status: StatusHook | None = None,
     check_control: ControlHook | None = None,
+    memories: list[dict[str, Any]] | None = None,
+    memory_hook: Any = None,
+    mcp_registry: dict[str, dict[str, Any]] | None = None,
 ) -> ExecutionOutcome:
     last_reasoning = ""
+    consecutive_failures: dict[str, int] = {}
     for step_num in range(start_step, max_steps + 1):
         if check_control:
             paused, steer_note = check_control()
@@ -137,7 +141,7 @@ def _run_tool_loop(
         tool_name, args = tool_call
         working_messages.append({"role": "assistant", "content": res.content})
 
-        if require_approval and is_tool_sensitive(tool_name, args):
+        if require_approval and is_tool_sensitive(tool_name, args, mcp_registry=mcp_registry):
             if on_status:
                 on_status(
                     "worker",
@@ -176,7 +180,15 @@ def _run_tool_loop(
                 f"Executing sandboxed tool `{tool_name}` (step {step_num})...",
             )
 
-        tool_res = execute_tool(owner_id, tool_name, args, allowed_tools)
+        tool_res = execute_tool(
+            owner_id,
+            tool_name,
+            args,
+            allowed_tools,
+            memories=memories,
+            memory_hook=memory_hook,
+            mcp_registry=mcp_registry,
+        )
         trace.append(
             {
                 "step": step_num,
@@ -186,10 +198,21 @@ def _run_tool_loop(
                 "output": tool_res.output,
             }
         )
+        recovery_note = ""
+        if tool_res.ok:
+            consecutive_failures[tool_name] = 0
+        else:
+            consecutive_failures[tool_name] = consecutive_failures.get(tool_name, 0) + 1
+            if consecutive_failures[tool_name] >= 2:
+                recovery_note = (
+                    "\nCIRCUIT BREAKER: This tool failed twice consecutively. "
+                    "Do NOT repeat the exact same call; choose a different tool, adjust arguments, or report the limitation directly."
+                )
+
         working_messages.append(
             {
                 "role": "user",
-                "content": f"TOOL_RESULT ({tool_name}, ok={tool_res.ok}):\n{tool_res.output}\n\nContinue fulfilling the executive order.",
+                "content": f"TOOL_RESULT ({tool_name}, ok={tool_res.ok}):\n{tool_res.output}{recovery_note}\n\nContinue fulfilling the executive order.",
             }
         )
 
@@ -318,9 +341,24 @@ def execute_order(
     max_revisions: int = 2,
     on_status: StatusHook | None = None,
     check_control: ControlHook | None = None,
+    memories: list[dict[str, Any]] | None = None,
+    memory_hook: Any = None,
+    mcp_servers: list[dict[str, Any]] | None = None,
 ) -> ExecutionOutcome:
-    """Run a worker order (with optional autonomous tools and Jev FAIL -> auto-revise loop)."""
-    tool_prompt = describe_tools_for_prompt(allowed_tools)
+    """Run a worker order (with Standing Orders, Personal Memory, sandboxed + MCP tools, and Jev auto-revise)."""
+    from hq.mcp_client import build_mcp_tool_registry
+
+    mcp_registry = build_mcp_tool_registry(mcp_servers or [])
+    effective_tools = set(allowed_tools)
+    if effective_tools:
+        if memories is not None:
+            effective_tools.add("memory_search")
+        if callable(memory_hook):
+            effective_tools.add("memory_save")
+        for full_mcp_name in mcp_registry.keys():
+            effective_tools.add(full_mcp_name)
+
+    tool_prompt = describe_tools_for_prompt(effective_tools, mcp_registry=mcp_registry)
     full_system = base_system_prompt + tool_prompt
 
     working_messages: list[dict[str, str]] = []
@@ -337,7 +375,7 @@ def execute_order(
         system_prompt=full_system,
         working_messages=working_messages,
         vault=vault,
-        allowed_tools=allowed_tools,
+        allowed_tools=effective_tools,
         max_steps=max_steps,
         require_approval=require_approval,
         trace=[],
@@ -348,6 +386,9 @@ def execute_order(
         start_step=1,
         on_status=on_status,
         check_control=check_control,
+        memories=memories,
+        memory_hook=memory_hook,
+        mcp_registry=mcp_registry,
     )
     if outcome.pending_approval is not None:
         return outcome
@@ -375,8 +416,14 @@ def resume_pending_approval(
     require_approval: bool = True,
     on_status: StatusHook | None = None,
     check_control: ControlHook | None = None,
+    memories: list[dict[str, Any]] | None = None,
+    memory_hook: Any = None,
+    mcp_servers: list[dict[str, Any]] | None = None,
 ) -> ExecutionOutcome:
     """Resume an autonomous agent execution after user approves or rejects a sensitive tool call."""
+    from hq.mcp_client import build_mcp_tool_registry
+
+    mcp_registry = build_mcp_tool_registry(mcp_servers or [])
     allowed = set(pending.allowed_tools)
     trace = list(pending.trace)
     working_messages = list(pending.working_messages)
@@ -384,7 +431,15 @@ def resume_pending_approval(
     if approved:
         if on_status:
             on_status("tools", "running", 70, f"Running approved tool `{pending.tool}`...")
-        tool_res = execute_tool(owner_id, pending.tool, pending.args, allowed)
+        tool_res = execute_tool(
+            owner_id,
+            pending.tool,
+            pending.args,
+            allowed,
+            memories=memories,
+            memory_hook=memory_hook,
+            mcp_registry=mcp_registry,
+        )
         trace.append(
             {
                 "step": pending.step,
@@ -437,6 +492,9 @@ def resume_pending_approval(
         start_step=pending.step + 1,
         on_status=on_status,
         check_control=check_control,
+        memories=memories,
+        memory_hook=memory_hook,
+        mcp_registry=mcp_registry,
     )
     if outcome.pending_approval is not None:
         return outcome

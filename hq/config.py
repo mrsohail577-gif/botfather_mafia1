@@ -34,21 +34,40 @@ STANDARD_KEY_MAP = {
     "Gemini": "GEMINI_API_KEY",
     "OpenAI": "OPENAI_API_KEY",
     "Claude": "CLAUDE_API_KEY",
+    "OpenRouter": "OPENROUTER_API_KEY",
 }
 
 STANDARD_MODELS = [
+    # Direct Providers (Verified Active Dec 2026)
     "DeepSeek Flash (V4.1)",
     "DeepSeek V4 Pro",
     "Gemini 3.5 Flash-Lite",
     "Gemini 3.8 Flash",
+    "Gemini Helium",
     "Gemini 4 Neon",
     "Gemini 4 Carbon",
     "OpenAI GPT-6 Luna",
+    "OpenAI GPT-6.1 Terra",
     "OpenAI GPT-6.2 Sol",
     "OpenAI GPT-6.3 Astra",
     "Claude Haiku 5.5",
     "Claude Sonnet 5.6",
     "Claude Opus 5.6",
+    "Claude Fable 5.2",
+    # OpenRouter Multi-Provider (1 key unlocks 100+ live models)
+    "OpenRouter: Auto (Smart Router)",
+    "OpenRouter: Free Router ($0)",
+    "OpenRouter: Gemma 4 31B (Free)",
+    "OpenRouter: Nemotron 3.5 Super VL (Free)",
+    "OpenRouter: DeepSeek V4.1 Flash",
+    "OpenRouter: Kimi K3.2 Flash",
+    "OpenRouter: Kimi K3.1 Pro",
+    "OpenRouter: xAI Grok 4.7",
+    "OpenRouter: xAI Grok 4.20 Multi-Agent",
+    "OpenRouter: Qwen4 Max",
+    "OpenRouter: Qwen4 35B A3B",
+    "OpenRouter: Mistral 5 Flash",
+    "OpenRouter: GLM 5.4",
 ]
 
 # Automatic silent migration for any previously saved Firestore sockets, sessions, or skills
@@ -76,6 +95,7 @@ DEFAULT_VAULT: dict[str, Any] = {
     "GEMINI_API_KEY": "",
     "OPENAI_API_KEY": "",
     "CLAUDE_API_KEY": "",
+    "OPENROUTER_API_KEY": "",
     "CUSTOM_APIS": {
         JEV_PROVIDER_NAME: dict(JEV_DEFAULT_CONFIG),
     },
@@ -135,7 +155,13 @@ def normalize_vault(raw: Any) -> dict[str, Any]:
     if not isinstance(raw, dict):
         return merged
 
-    for key in ("DEEPSEEK_API_KEY", "GEMINI_API_KEY", "OPENAI_API_KEY", "CLAUDE_API_KEY"):
+    for key in (
+        "DEEPSEEK_API_KEY",
+        "GEMINI_API_KEY",
+        "OPENAI_API_KEY",
+        "CLAUDE_API_KEY",
+        "OPENROUTER_API_KEY",
+    ):
         val = raw.get(key)
         if isinstance(val, str):
             merged[key] = val.strip()

@@ -23,12 +23,14 @@ DEEPSEEK_MODEL_IDS: dict[str, str] = {
 GEMINI_MODEL_IDS: dict[str, str] = {
     "Gemini 3.5 Flash-Lite": "gemini-3.5-flash-lite",
     "Gemini 3.8 Flash": "gemini-3.8-flash",
+    "Gemini Helium": "gemini-helium",
     "Gemini 4 Neon": "gemini-4-neon",
     "Gemini 4 Carbon": "gemini-4-carbon",
 }
 
 OPENAI_MODEL_IDS: dict[str, str] = {
     "OpenAI GPT-6 Luna": "gpt-6-luna",
+    "OpenAI GPT-6.1 Terra": "gpt-6.1-terra",
     "OpenAI GPT-6.2 Sol": "gpt-6.2-sol",
     "OpenAI GPT-6.3 Astra": "gpt-6.3-astra",
 }
@@ -37,6 +39,23 @@ CLAUDE_MODEL_IDS: dict[str, str] = {
     "Claude Haiku 5.5": "claude-haiku-5-5",
     "Claude Sonnet 5.6": "claude-sonnet-5-6",
     "Claude Opus 5.6": "claude-opus-5-6",
+    "Claude Fable 5.2": "claude-fable-5-2",
+}
+
+OPENROUTER_MODEL_IDS: dict[str, str] = {
+    "OpenRouter: Auto (Smart Router)": "openrouter/auto",
+    "OpenRouter: Free Router ($0)": "openrouter/free",
+    "OpenRouter: Gemma 4 31B (Free)": "google/gemma-4-31b-it:free",
+    "OpenRouter: Nemotron 3.5 Super VL (Free)": "nvidia/nemotron-3.5-super-vl:free",
+    "OpenRouter: DeepSeek V4.1 Flash": "deepseek/deepseek-v4.1-flash-1214",
+    "OpenRouter: Kimi K3.2 Flash": "moonshotai/kimi-k3.2-flash",
+    "OpenRouter: Kimi K3.1 Pro": "moonshotai/kimi-k3.1-pro",
+    "OpenRouter: xAI Grok 4.7": "x-ai/grok-4.7",
+    "OpenRouter: xAI Grok 4.20 Multi-Agent": "x-ai/grok-4.20-multi-agent",
+    "OpenRouter: Qwen4 Max": "qwen/qwen4-max",
+    "OpenRouter: Qwen4 35B A3B": "qwen/qwen4-35b-a3b",
+    "OpenRouter: Mistral 5 Flash": "mistralai/mistral-5-flash",
+    "OpenRouter: GLM 5.4": "z-ai/glm-5.4",
 }
 
 CODE_KEYWORDS = (
@@ -103,6 +122,8 @@ def is_model_configured(model_label: str, vault: dict[str, Any]) -> bool:
         name = resolved[8:]
         cfg = vault.get("CUSTOM_APIS", {}).get(name, {})
         return bool(cfg.get("api_key", "").strip() and cfg.get("base_url", "").strip() and cfg.get("model", "").strip())
+    if resolved.startswith("OpenRouter:"):
+        return bool(vault.get("OPENROUTER_API_KEY", "").strip())
     if "DeepSeek" in resolved:
         return bool(vault.get("DEEPSEEK_API_KEY", "").strip())
     if "Gemini" in resolved:
@@ -128,6 +149,8 @@ def select_auto_route_model(prompt: str, vault: dict[str, Any]) -> str:
             "OpenAI GPT-6 Luna",
             "Gemini 3.8 Flash",
             "Gemini 3.5 Flash-Lite",
+            "OpenRouter: DeepSeek V4.1 Flash",
+            "OpenRouter: Auto (Smart Router)",
         ]
     elif is_reasoning:
         preference = [
@@ -137,6 +160,8 @@ def select_auto_route_model(prompt: str, vault: dict[str, Any]) -> str:
             "OpenAI GPT-6.2 Sol",
             "DeepSeek Flash (V4.1)",
             "Gemini 3.8 Flash",
+            "OpenRouter: Kimi K3.2 Flash",
+            "OpenRouter: Auto (Smart Router)",
         ]
     else:
         preference = [
@@ -145,6 +170,8 @@ def select_auto_route_model(prompt: str, vault: dict[str, Any]) -> str:
             "Claude Haiku 5.5",
             "DeepSeek Flash (V4.1)",
             "Gemini 3.8 Flash",
+            "OpenRouter: DeepSeek V4.1 Flash",
+            "OpenRouter: Free Router ($0)",
         ]
 
     for candidate in preference:
@@ -310,6 +337,24 @@ def call_worker(
             )
             return WorkerResult(True, content, resolved_label, reasoning=reasoning)
 
+        if resolved_label.startswith("OpenRouter:"):
+            key = vault.get("OPENROUTER_API_KEY", "").strip()
+            if not key:
+                return WorkerResult(False, "", resolved_label, error="Missing OpenRouter API key in Master Vault.")
+            model_id = OPENROUTER_MODEL_IDS.get(resolved_label) or resolved_label.split(":", 1)[1].strip()
+            if not model_id:
+                model_id = "openrouter/auto"
+            content, reasoning = _call_openai_compat(
+                base_url="https://openrouter.ai/api/v1",
+                api_key=key,
+                model_id=model_id,
+                system_prompt=system_prompt,
+                messages=msgs,
+                timeout=timeout,
+                max_tokens=max_tokens,
+            )
+            return WorkerResult(True, content, resolved_label, reasoning=reasoning)
+
         if "DeepSeek" in resolved_label:
             key = vault.get("DEEPSEEK_API_KEY", "").strip()
             if not key:
@@ -392,6 +437,7 @@ def test_provider_connection(provider_name: str, vault: dict[str, Any], *, is_cu
             "Gemini": "Gemini 3.5 Flash-Lite",
             "OpenAI": "OpenAI GPT-6 Luna",
             "Claude": "Claude Haiku 5.5",
+            "OpenRouter": "OpenRouter: Free Router ($0)",
         }
         if provider_name not in STANDARD_KEY_MAP:
             return False, f"Unknown provider: {provider_name}"

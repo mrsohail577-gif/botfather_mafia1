@@ -164,13 +164,25 @@ class HQCoreTests(unittest.TestCase):
     def test_plug_and_play_sockets_normalization(self) -> None:
         from hq.company import DEFAULT_SOCKETS, normalize_sockets
         from hq.config import LEGACY_MODEL_MIGRATIONS, STANDARD_MODELS
-        from hq.llm import CLAUDE_MODEL_IDS, DEEPSEEK_MODEL_IDS, GEMINI_MODEL_IDS, OPENAI_MODEL_IDS
+        from hq.llm import (
+            CLAUDE_MODEL_IDS,
+            DEEPSEEK_MODEL_IDS,
+            GEMINI_MODEL_IDS,
+            OPENAI_MODEL_IDS,
+            OPENROUTER_MODEL_IDS,
+        )
 
         defaults = normalize_sockets([])
         self.assertEqual(len(defaults), len(DEFAULT_SOCKETS))
 
         # Every standard model must have an explicit verified API ID mapping
-        all_mapped = {**DEEPSEEK_MODEL_IDS, **GEMINI_MODEL_IDS, **OPENAI_MODEL_IDS, **CLAUDE_MODEL_IDS}
+        all_mapped = {
+            **DEEPSEEK_MODEL_IDS,
+            **GEMINI_MODEL_IDS,
+            **OPENAI_MODEL_IDS,
+            **CLAUDE_MODEL_IDS,
+            **OPENROUTER_MODEL_IDS,
+        }
         for model_label in STANDARD_MODELS:
             self.assertIn(model_label, all_mapped)
 
@@ -192,6 +204,87 @@ class HQCoreTests(unittest.TestCase):
         self.assertEqual(by_id["security_lead"]["model"], "Claude Sonnet 5.6")
         self.assertEqual(by_id["planner"]["model"], LEGACY_MODEL_MIGRATIONS["Gemini 2.5 Pro"])
         self.assertEqual(by_id["voice"]["model"], LEGACY_MODEL_MIGRATIONS["OpenAI GPT-4o"])
+
+    def test_personal_memory_standing_orders_and_tools(self) -> None:
+        from hq.memory import build_memory_context_block, search_memories
+        from hq.tools import execute_tool
+
+        memories = [
+            {"kind": "standing_order", "title": "UK Style", "content": "Always answer concisely in GBP/UK style.", "importance": 5, "active": True},
+            {"kind": "project", "title": "Botfather HQ", "content": "Private single-user personal automation agent.", "importance": 4, "active": True},
+            {"kind": "fact", "title": "Old Note", "content": "Disabled entry", "importance": 2, "active": False},
+        ]
+        block = build_memory_context_block(memories, "Check Botfather HQ progress")
+        self.assertIn("STANDING ORDERS", block)
+        self.assertIn("UK Style", block)
+        self.assertIn("Botfather HQ", block)
+        self.assertNotIn("Disabled entry", block)
+
+        hits = search_memories(memories, "Botfather")
+        self.assertEqual(len(hits), 1)
+        self.assertEqual(hits[0]["title"], "Botfather HQ")
+
+        saved_items: list[dict] = []
+        res_search = execute_tool("owner", "memory_search", {"query": "Botfather"}, {"memory_search"}, memories=memories)
+        self.assertTrue(res_search.ok)
+        self.assertIn("Botfather HQ", res_search.output)
+
+        res_save = execute_tool(
+            "owner",
+            "memory_save",
+            {"kind": "preference", "title": "Timezone", "content": "Europe/London"},
+            {"memory_save"},
+            memory_hook=lambda item: (saved_items.append(item), item)[1],
+        )
+        self.assertTrue(res_save.ok)
+        self.assertEqual(len(saved_items), 1)
+        self.assertEqual(saved_items[0]["title"], "Timezone")
+
+    def test_automations_cron_quiet_hours_and_mcp_registry(self) -> None:
+        from datetime import datetime, timezone
+        from fastapi.testclient import TestClient
+        import api
+        from hq.automations import cron_matches_now, is_no_reply, is_within_active_hours
+        from hq.mcp_client import build_mcp_tool_registry
+        from hq.tools import is_tool_sensitive
+
+        dt = datetime(2026, 12, 25, 8, 0, tzinfo=timezone.utc)  # Friday 08:00 UTC
+        self.assertTrue(cron_matches_now("0 8 * * *", dt))
+        self.assertTrue(cron_matches_now("0 8 * * 1-5", dt))
+        self.assertFalse(cron_matches_now("0 9 * * *", dt))
+        self.assertTrue(is_within_active_hours(7, 22, dt))
+        self.assertFalse(is_within_active_hours(10, 22, dt))
+        self.assertTrue(is_no_reply("NO_REPLY"))
+        self.assertFalse(is_no_reply("Here is your morning briefing."))
+
+        reg = build_mcp_tool_registry([
+            {
+                "id": "s1",
+                "name": "My n8n",
+                "slug": "my_n8n",
+                "url": "https://n8n.example.com/mcp",
+                "enabled": True,
+                "requireApproval": True,
+                "tools": [{"name": "send_email", "description": "Send email"}],
+            }
+        ])
+        self.assertIn("mcp:my_n8n:send_email", reg)
+        self.assertTrue(is_tool_sensitive("mcp:my_n8n:send_email", {}, mcp_registry=reg))
+
+        # OpenRouter auto-route fallback when only OpenRouter key is configured
+        only_or = normalize_vault({"OPENROUTER_API_KEY": "sk-or-test"})
+        self.assertTrue(select_auto_route_model("Fix this python bug", only_or).startswith("OpenRouter:"))
+
+        # Strict single-user / secret auth on all new endpoints
+        client = TestClient(api.app)
+        self.assertEqual(client.get("/api/models/live-catalog").status_code, 401)
+        self.assertEqual(client.get("/api/memories").status_code, 401)
+        self.assertEqual(client.get("/api/automations").status_code, 401)
+        self.assertEqual(client.get("/api/mcp").status_code, 401)
+        self.assertEqual(client.get("/api/goals").status_code, 401)
+        self.assertEqual(client.get("/api/skill-drafts").status_code, 401)
+        self.assertEqual(client.post("/api/webhooks/nonexistent").status_code, 401)
+        self.assertEqual(client.post("/api/automations/tick").status_code, 401)
 
     def test_clone_and_mesh_starter_scripts(self) -> None:
         from fastapi.testclient import TestClient

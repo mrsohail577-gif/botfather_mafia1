@@ -415,6 +415,331 @@ class HQStore:
             lines.append(json.dumps(record, ensure_ascii=False))
         return "\n".join(lines) + ("\n" if lines else "")
 
+    # ---------- Personal Memory & Standing Orders ----------
+
+    def list_memories(self, limit: int = 120) -> list[dict[str, Any]]:
+        query = self.db.collection("memories").where(
+            filter=FieldFilter("ownerId", "==", self.owner_id)
+        )
+        items: list[dict[str, Any]] = []
+        for snap in query.stream():
+            row = snap.to_dict() or {}
+            row["id"] = snap.id
+            items.append(row)
+        items.sort(
+            key=lambda x: (
+                x.get("kind") == "standing_order",
+                int(x.get("importance", 3)),
+                str(x.get("updatedAt") or ""),
+            ),
+            reverse=True,
+        )
+        return items[:limit]
+
+    def save_memory(self, memory_data: dict[str, Any], *, memory_id: str | None = None) -> dict[str, Any]:
+        from hq.memory import normalize_memory_item
+
+        now = utc_now_iso()
+        doc_id = memory_id or uuid.uuid4().hex
+        existing_created = now
+        if memory_id:
+            snap = self.db.collection("memories").document(memory_id).get()
+            if snap.exists and (snap.to_dict() or {}).get("ownerId") == self.owner_id:
+                existing_created = str((snap.to_dict() or {}).get("createdAt") or now)
+        norm = normalize_memory_item(memory_data)
+        doc_data = {
+            **norm,
+            "ownerId": self.owner_id,
+            "createdAt": existing_created,
+            "updatedAt": now,
+        }
+        self.db.collection("memories").document(doc_id).set(doc_data)
+        return {**doc_data, "id": doc_id}
+
+    def delete_memory(self, memory_id: str) -> None:
+        ref = self.db.collection("memories").document(memory_id)
+        snap = ref.get()
+        if snap.exists and (snap.to_dict() or {}).get("ownerId") == self.owner_id:
+            ref.delete()
+
+    # ---------- Autonomous Personal Automations & Run Logs ----------
+
+    def list_automations(self, limit: int = 50) -> list[dict[str, Any]]:
+        query = self.db.collection("automations").where(
+            filter=FieldFilter("ownerId", "==", self.owner_id)
+        )
+        items: list[dict[str, Any]] = []
+        for snap in query.stream():
+            row = snap.to_dict() or {}
+            row["id"] = snap.id
+            row["model"] = normalize_model_label(row.get("model"))
+            items.append(row)
+        items.sort(key=lambda x: str(x.get("updatedAt") or ""), reverse=True)
+        return items[:limit]
+
+    def get_automation(self, automation_id: str) -> dict[str, Any] | None:
+        snap = self.db.collection("automations").document(automation_id).get()
+        if not snap.exists:
+            return None
+        row = snap.to_dict() or {}
+        if row.get("ownerId") != self.owner_id:
+            return None
+        row["id"] = snap.id
+        row["model"] = normalize_model_label(row.get("model"))
+        return row
+
+    def save_automation(self, data: dict[str, Any], *, automation_id: str | None = None) -> dict[str, Any]:
+        from hq.automations import normalize_automation
+
+        now = utc_now_iso()
+        doc_id = automation_id or uuid.uuid4().hex
+        existing = self.get_automation(doc_id) if automation_id else None
+        norm = normalize_automation(data, existing=existing)
+        doc_data = {
+            **norm,
+            "ownerId": self.owner_id,
+            "createdAt": str((existing or {}).get("createdAt") or now),
+            "updatedAt": now,
+        }
+        self.db.collection("automations").document(doc_id).set(doc_data)
+        return {**doc_data, "id": doc_id}
+
+    def delete_automation(self, automation_id: str) -> None:
+        ref = self.db.collection("automations").document(automation_id)
+        snap = ref.get()
+        if snap.exists and (snap.to_dict() or {}).get("ownerId") == self.owner_id:
+            ref.delete()
+
+    def log_automation_run(self, run_record: dict[str, Any]) -> dict[str, Any]:
+        doc_id = uuid.uuid4().hex
+        doc_data = {
+            **run_record,
+            "ownerId": self.owner_id,
+            "createdAt": str(run_record.get("createdAt") or utc_now_iso()),
+        }
+        self.db.collection("automation_runs").document(doc_id).set(doc_data)
+        auto_id = str(run_record.get("automationId") or "")
+        if auto_id:
+            existing = self.get_automation(auto_id)
+            if existing:
+                self.db.collection("automations").document(auto_id).update(
+                    {
+                        "lastRunAt": doc_data["createdAt"],
+                        "lastStatus": str(run_record.get("status") or "completed"),
+                        "updatedAt": utc_now_iso(),
+                    }
+                )
+        return {**doc_data, "id": doc_id}
+
+    def list_automation_runs(self, limit: int = 40) -> list[dict[str, Any]]:
+        query = self.db.collection("automation_runs").where(
+            filter=FieldFilter("ownerId", "==", self.owner_id)
+        )
+        items: list[dict[str, Any]] = []
+        for snap in query.stream():
+            row = snap.to_dict() or {}
+            row["id"] = snap.id
+            items.append(row)
+        items.sort(key=lambda x: str(x.get("createdAt") or ""), reverse=True)
+        return items[:limit]
+
+    # ---------- Remote MCP Connectors (Encrypted Auth) ----------
+
+    def list_mcp_servers(self, *, include_secrets: bool = False) -> list[dict[str, Any]]:
+        query = self.db.collection("mcp_servers").where(
+            filter=FieldFilter("ownerId", "==", self.owner_id)
+        )
+        items: list[dict[str, Any]] = []
+        for snap in query.stream():
+            row = snap.to_dict() or {}
+            enc = str(row.get("encryptedAuthToken") or "")
+            raw_tok = decrypt_text(enc) if enc else ""
+            entry = {
+                "id": snap.id,
+                "ownerId": row.get("ownerId", self.owner_id),
+                "name": str(row.get("name") or "MCP Server"),
+                "slug": str(row.get("slug") or sanitize_slug(str(row.get("name") or "mcp"))),
+                "url": str(row.get("url") or ""),
+                "authHeader": str(row.get("authHeader") or "Authorization"),
+                "hasAuth": bool(raw_tok),
+                "enabled": bool(row.get("enabled", True)),
+                "requireApproval": bool(row.get("requireApproval", True)),
+                "tools": row.get("tools") if isinstance(row.get("tools"), list) else [],
+                "lastStatus": str(row.get("lastStatus") or "not_tested"),
+                "createdAt": str(row.get("createdAt") or ""),
+                "updatedAt": str(row.get("updatedAt") or ""),
+            }
+            if include_secrets:
+                entry["authToken"] = raw_tok
+            items.append(entry)
+        items.sort(key=lambda x: str(x.get("name") or "").lower())
+        return items
+
+    def save_mcp_server(self, data: dict[str, Any], *, server_id: str | None = None) -> dict[str, Any]:
+        now = utc_now_iso()
+        doc_id = server_id or uuid.uuid4().hex
+        existing_enc = ""
+        existing_created = now
+        existing_tools: list[dict[str, Any]] = []
+        existing_status = "not_tested"
+        if server_id:
+            snap = self.db.collection("mcp_servers").document(server_id).get()
+            if snap.exists and (snap.to_dict() or {}).get("ownerId") == self.owner_id:
+                old = snap.to_dict() or {}
+                existing_enc = str(old.get("encryptedAuthToken") or "")
+                existing_created = str(old.get("createdAt") or now)
+                existing_tools = old.get("tools") if isinstance(old.get("tools"), list) else []
+                existing_status = str(old.get("lastStatus") or "not_tested")
+
+        new_tok = data.get("authToken")
+        if isinstance(new_tok, str) and new_tok.strip():
+            enc_tok = encrypt_text(new_tok.strip())
+        elif data.get("clearAuth"):
+            enc_tok = ""
+        else:
+            enc_tok = existing_enc
+
+        name = str(data.get("name") or "MCP Server").strip()[:100]
+        doc_data = {
+            "ownerId": self.owner_id,
+            "name": name,
+            "slug": sanitize_slug(name)[:32],
+            "url": str(data.get("url") or "").strip()[:500],
+            "authHeader": str(data.get("authHeader") or "Authorization").strip()[:80],
+            "encryptedAuthToken": enc_tok,
+            "enabled": bool(data.get("enabled", True)),
+            "requireApproval": bool(data.get("requireApproval", True)),
+            "tools": data["tools"] if isinstance(data.get("tools"), list) else existing_tools,
+            "lastStatus": str(data.get("lastStatus") or existing_status)[:200],
+            "createdAt": existing_created,
+            "updatedAt": now,
+        }
+        self.db.collection("mcp_servers").document(doc_id).set(doc_data)
+        return {
+            **{k: v for k, v in doc_data.items() if k != "encryptedAuthToken"},
+            "id": doc_id,
+            "hasAuth": bool(enc_tok),
+        }
+
+    def delete_mcp_server(self, server_id: str) -> None:
+        ref = self.db.collection("mcp_servers").document(server_id)
+        snap = ref.get()
+        if snap.exists and (snap.to_dict() or {}).get("ownerId") == self.owner_id:
+            ref.delete()
+
+    # ---------- Persistent Multi-Step Goals (Checkpointed) ----------
+
+    def list_goals(self, limit: int = 30) -> list[dict[str, Any]]:
+        query = self.db.collection("goals").where(
+            filter=FieldFilter("ownerId", "==", self.owner_id)
+        )
+        items: list[dict[str, Any]] = []
+        for snap in query.stream():
+            row = snap.to_dict() or {}
+            row["id"] = snap.id
+            items.append(row)
+        items.sort(key=lambda x: str(x.get("updatedAt") or ""), reverse=True)
+        return items[:limit]
+
+    def get_goal(self, goal_id: str) -> dict[str, Any] | None:
+        snap = self.db.collection("goals").document(goal_id).get()
+        if not snap.exists:
+            return None
+        row = snap.to_dict() or {}
+        if row.get("ownerId") != self.owner_id:
+            return None
+        row["id"] = snap.id
+        return row
+
+    def save_goal(self, goal_data: dict[str, Any], *, goal_id: str | None = None) -> dict[str, Any]:
+        now = utc_now_iso()
+        doc_id = goal_id or str(goal_data.get("id") or uuid.uuid4().hex)
+        doc_data = {
+            "ownerId": self.owner_id,
+            "title": str(goal_data.get("title") or goal_data.get("objective") or "Goal").strip()[:140],
+            "objective": str(goal_data.get("objective") or "").strip()[:8000],
+            "plannerModel": str(goal_data.get("plannerModel") or ""),
+            "status": str(goal_data.get("status") or "planned"),
+            "steps": goal_data.get("steps") if isinstance(goal_data.get("steps"), list) else [],
+            "finalOutput": str(goal_data.get("finalOutput") or ""),
+            "jevAudits": goal_data.get("jevAudits") if isinstance(goal_data.get("jevAudits"), list) else [],
+            "createdAt": str(goal_data.get("createdAt") or now),
+            "updatedAt": now,
+        }
+        self.db.collection("goals").document(doc_id).set(doc_data)
+        return {**doc_data, "id": doc_id}
+
+    def delete_goal(self, goal_id: str) -> None:
+        ref = self.db.collection("goals").document(goal_id)
+        snap = ref.get()
+        if snap.exists and (snap.to_dict() or {}).get("ownerId") == self.owner_id:
+            ref.delete()
+
+    # ---------- Self-Learning Skill Drafts ----------
+
+    def list_skill_drafts(self, limit: int = 30) -> list[dict[str, Any]]:
+        query = self.db.collection("skill_drafts").where(
+            filter=FieldFilter("ownerId", "==", self.owner_id)
+        )
+        items: list[dict[str, Any]] = []
+        for snap in query.stream():
+            row = snap.to_dict() or {}
+            row["id"] = snap.id
+            items.append(row)
+        items.sort(key=lambda x: str(x.get("createdAt") or ""), reverse=True)
+        return items[:limit]
+
+    def save_skill_draft(self, draft: dict[str, Any], *, draft_id: str | None = None) -> dict[str, Any]:
+        now = utc_now_iso()
+        doc_id = draft_id or uuid.uuid4().hex
+        doc_data = {
+            "ownerId": self.owner_id,
+            "name": str(draft.get("name") or "Learned Skill").strip()[:120],
+            "description": str(draft.get("description") or "").strip()[:300],
+            "prompt": str(draft.get("prompt") or "").strip()[:16000],
+            "rationale": str(draft.get("rationale") or "").strip()[:500],
+            "defaultModel": normalize_model_label(draft.get("defaultModel") or "Auto-Route"),
+            "status": str(draft.get("status") or "pending"),
+            "createdAt": str(draft.get("createdAt") or now),
+            "updatedAt": now,
+        }
+        self.db.collection("skill_drafts").document(doc_id).set(doc_data)
+        return {**doc_data, "id": doc_id}
+
+    def delete_skill_draft(self, draft_id: str) -> None:
+        ref = self.db.collection("skill_drafts").document(draft_id)
+        snap = ref.get()
+        if snap.exists and (snap.to_dict() or {}).get("ownerId") == self.owner_id:
+            ref.delete()
+
+
+def lookup_automation_doc_unscoped(automation_id: str) -> dict[str, Any] | None:
+    """Fetch a single automation doc by ID for constant-time webhook secret verification."""
+    ensure_firebase_admin()
+    db = fb_firestore.client(database_id=get_firestore_database_id())
+    snap = db.collection("automations").document(automation_id).get()
+    if not snap.exists:
+        return None
+    row = snap.to_dict() or {}
+    row["id"] = snap.id
+    row["model"] = normalize_model_label(row.get("model"))
+    return row
+
+
+def list_due_scheduled_automations() -> list[dict[str, Any]]:
+    """Fetch all enabled scheduled automations across owners (used by authenticated scheduler tick)."""
+    ensure_firebase_admin()
+    db = fb_firestore.client(database_id=get_firestore_database_id())
+    query = db.collection("automations").where(filter=FieldFilter("enabled", "==", True))
+    items: list[dict[str, Any]] = []
+    for snap in query.stream():
+        row = snap.to_dict() or {}
+        if row.get("triggerType") == "schedule":
+            row["id"] = snap.id
+            row["model"] = normalize_model_label(row.get("model"))
+            items.append(row)
+    return items
+
 
 def atomic_write_json(path: Path, payload: Any) -> None:
     """Atomically write JSON with 0o600 permissions (used for local test utilities)."""

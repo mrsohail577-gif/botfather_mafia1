@@ -10,6 +10,7 @@ import {
   Plug,
   Scale,
   Send,
+  Zap,
 } from 'lucide-react';
 import type {
   CloneStats,
@@ -213,6 +214,30 @@ export const EdgeHoverDock: React.FC<Props> = ({
           onClick={() => onSelectTab('sockets')}
         >
           <Plug size={18} />
+        </button>
+      </div>
+
+      {/* 3. Personal Automation Hub Pop-Up */}
+      <div className="bm-edge-slot">
+        <div className="bm-edge-popup">
+          <div className="bm-popup-head">
+            <span className="bm-popup-tag">Personal Automation</span>
+            <span className="bm-popup-status">Agentic Engine</span>
+          </div>
+          <p className="bm-popup-summary">
+            Manage scheduled routines, incoming webhooks, checkpointed Goals, Standing Orders, Personal Memory &amp; MCP servers.
+          </p>
+          <button type="button" className="btn-3d btn-3d-orange btn-3d-sm" onClick={() => onSelectTab('automate')}>
+            Open Automate Hub
+          </button>
+        </div>
+        <button
+          type="button"
+          className={`bm-edge-trigger ${activeTab === 'automate' ? 'active' : ''}`}
+          aria-label="Personal Automation"
+          onClick={() => onSelectTab('automate')}
+        >
+          <Zap size={18} />
         </button>
       </div>
 

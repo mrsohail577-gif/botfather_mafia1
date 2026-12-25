@@ -1,4 +1,4 @@
-export type NavTab = 'chat' | 'sockets' | 'jev' | 'secrets' | 'skills' | 'vault' | 'clone';
+export type NavTab = 'chat' | 'sockets' | 'automate' | 'jev' | 'secrets' | 'skills' | 'vault' | 'clone';
 export type ThemeMode = 'light' | 'dark';
 
 export interface UserProfile {
@@ -149,6 +149,124 @@ export interface MissionRecord {
   jevAudits: JevAuditRecord[];
 }
 
+export interface PersonalMemory {
+  id: string;
+  kind: 'standing_order' | 'preference' | 'fact' | 'project' | 'episodic' | string;
+  title: string;
+  content: string;
+  tags: string[];
+  importance: number;
+  active: boolean;
+  source?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface AutomationRule {
+  id: string;
+  name: string;
+  description: string;
+  prompt: string;
+  triggerType: 'schedule' | 'webhook' | 'manual' | string;
+  cron: string;
+  socketId: string;
+  model: string;
+  tools: string[];
+  activeHoursStart?: number | null;
+  activeHoursEnd?: number | null;
+  allowNoReply: boolean;
+  notifyWebhookUrl: string;
+  webhookSecret: string;
+  enabled: boolean;
+  lastRunAt?: string;
+  lastStatus?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface AutomationRun {
+  id: string;
+  automationId: string;
+  automationName: string;
+  triggerSource: string;
+  status: string;
+  model: string;
+  output: string;
+  delivered?: boolean;
+  deliveryNote?: string;
+  createdAt: string;
+}
+
+export interface McpToolDef {
+  name: string;
+  description: string;
+  inputSchema?: Record<string, unknown>;
+}
+
+export interface McpServer {
+  id: string;
+  name: string;
+  slug: string;
+  url: string;
+  authHeader: string;
+  hasAuth: boolean;
+  enabled: boolean;
+  requireApproval: boolean;
+  tools: McpToolDef[];
+  lastStatus: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface GoalStep {
+  index: number;
+  title: string;
+  socketId: string;
+  instruction: string;
+  status: 'pending' | 'running' | 'done' | 'failed' | string;
+  output?: string;
+  error?: string;
+  model?: string;
+  attempts?: number;
+  updatedAt?: string;
+}
+
+export interface AgentGoal {
+  id: string;
+  title: string;
+  objective: string;
+  plannerModel?: string;
+  status: 'planned' | 'running' | 'paused_error' | 'completed' | string;
+  steps: GoalStep[];
+  finalOutput?: string;
+  jevAudits?: JevAuditRecord[];
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface SkillDraft {
+  id: string;
+  name: string;
+  description: string;
+  prompt: string;
+  rationale: string;
+  defaultModel: string;
+  status: string;
+  createdAt?: string;
+}
+
+export interface LiveCatalogModel {
+  label: string;
+  name?: string;
+  provider: string;
+  apiId: string;
+  context: number;
+  inputPerM: number | null;
+  outputPerM: number | null;
+  tier: string;
+  bestFor?: string;
+}
+
 export interface BootstrapData {
   user: UserProfile;
   models: string[];
@@ -161,6 +279,12 @@ export interface BootstrapData {
   secrets: SecretLog[];
   cloneStats: CloneStats;
   sockets?: ModelSocket[];
+  memories?: PersonalMemory[];
+  automations?: AutomationRule[];
+  automationRuns?: AutomationRun[];
+  mcpServers?: McpServer[];
+  goals?: AgentGoal[];
+  skillDrafts?: SkillDraft[];
   liveAgents?: LiveAgentSnapshot;
   latestMission?: MissionRecord | null;
 }

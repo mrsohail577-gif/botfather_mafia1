@@ -7,6 +7,7 @@ import {
   Play,
   Plug,
   Plus,
+  RefreshCw,
   RotateCcw,
   Save,
   Trash2,
@@ -18,6 +19,7 @@ import type {
   CloneStats,
   JevAuditRecord,
   LiveAgentSnapshot,
+  LiveCatalogModel,
   MissionRecord,
   ModelSocket,
   ProviderStatus,
@@ -48,6 +50,8 @@ const ALL_TOOLS = [
   { key: 'web_search', label: 'Web Search' },
   { key: 'http_fetch', label: 'Web API' },
   { key: 'python_exec', label: 'Python' },
+  { key: 'memory_search', label: 'Memory Recall' },
+  { key: 'memory_save', label: 'Memory Save' },
 ];
 
 interface SocketPreset {
@@ -61,9 +65,24 @@ interface SocketPreset {
 
 const MODEL_PRESETS: SocketPreset[] = [
   {
+    id: 'openrouter-zero',
+    name: 'OpenRouter Free & Penny Stack',
+    tier: '$0 – $0.05/M · 1 Key Only',
+    spendNote: 'Single OpenRouter key',
+    summary:
+      'Runs your entire agentic stack through one OpenRouter key using free Gemma 4 31B, penny-priced DeepSeek V4.1 Flash, Kimi K3.2 Flash, and Free Router.',
+    assignments: {
+      planner: 'OpenRouter: Kimi K3.2 Flash',
+      coder: 'OpenRouter: DeepSeek V4.1 Flash',
+      researcher: 'OpenRouter: Gemma 4 31B (Free)',
+      strategist: 'OpenRouter: Qwen4 35B A3B',
+      voice: 'OpenRouter: Free Router ($0)',
+    },
+  },
+  {
     id: 'ultra-budget',
     name: 'Ultra-Budget & Fast',
-    tier: 'Lowest Cost · ~80%+ Savings',
+    tier: 'Lowest Direct Cost · ~80%+ Savings',
     spendNote: 'Best daily driver',
     summary:
       'Pairs DeepSeek Flash (V4.1) for coding and strategy with Gemini 3.5 Flash-Lite for sub-second planning, research, and voice replies. Jev still guards quality.',
@@ -110,21 +129,21 @@ const MODEL_PRESETS: SocketPreset[] = [
 const SOCKET_OPTIMIZATION_GUIDE = [
   {
     socket: 'Planner Socket',
-    budgetPick: 'Gemini 3.5 Flash-Lite / DeepSeek V4 Pro',
-    powerPick: 'Gemini 4 Carbon / Gemini 4 Neon',
+    budgetPick: 'Gemini 3.5 Flash-Lite / DeepSeek V4 Pro / Kimi K3.2 Flash',
+    powerPick: 'Gemini 4 Carbon / Claude Fable 5.2',
     why: 'Strong structured decomposition & edge-case checks before any worker spends tokens.',
   },
   {
     socket: 'Coder Socket',
-    budgetPick: 'DeepSeek Flash (V4.1)',
+    budgetPick: 'DeepSeek Flash (V4.1) / OpenRouter: DeepSeek V4.1 Flash',
     powerPick: 'Claude Opus 5.6 / OpenAI GPT-6.3 Astra',
     why: 'DeepSeek Flash (V4.1) ships 1M-context coding at ultra-low cost (50% off off-peak); swap in Opus 5.6 or GPT-6.3 Astra for deep multi-file refactors.',
   },
   {
     socket: 'Researcher Socket',
-    budgetPick: 'Gemini 3.5 Flash-Lite / Gemini 3.8 Flash',
-    powerPick: 'Gemini 4 Neon',
-    why: '1M-token context digests long web results and API fetches fast with minimal token overhead.',
+    budgetPick: 'Gemini 3.8 Flash / OpenRouter: Gemma 4 31B (Free)',
+    powerPick: 'Gemini 4 Neon / xAI Grok 4.20 Multi-Agent (2M ctx)',
+    why: '1M–2M token context digests long web results and API fetches fast with minimal token overhead.',
   },
   {
     socket: 'Strategist Socket',
@@ -147,6 +166,7 @@ const SOCKET_OPTIMIZATION_GUIDE = [
 ];
 
 function providerForModel(model: string): string {
+  if (model.startsWith('OpenRouter:')) return 'OpenRouter';
   if (model.startsWith('DeepSeek')) return 'DeepSeek';
   if (model.startsWith('Gemini')) return 'Gemini';
   if (model.startsWith('OpenAI')) return 'OpenAI';
@@ -155,7 +175,7 @@ function providerForModel(model: string): string {
 }
 
 /**
- * Plug-and-Play Modular Model Socket Rack + Collapsed Model Suggestions + Multi-Agent Company Mission Launcher.
+ * Plug-and-Play Modular Model Socket Rack + Collapsed Model Suggestions + Live OpenRouter Sync + Company Missions.
  */
 export const SocketsView: React.FC<Props> = ({
   token,
@@ -169,6 +189,12 @@ export const SocketsView: React.FC<Props> = ({
   onMissionComplete,
 }) => {
   const [showSuggestions, setShowSuggestions] = useState(false);
+  const [liveCatalog, setLiveCatalog] = useState<LiveCatalogModel[]>([]);
+  const [catalogSource, setCatalogSource] = useState('');
+  const [catalogSearch, setCatalogSearch] = useState('');
+  const [catalogTargetSocket, setCatalogTargetSocket] = useState('coder');
+  const [catalogBusy, setCatalogBusy] = useState(false);
+
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draft, setDraft] = useState<ModelSocket | null>(null);
   const [showNew, setShowNew] = useState(false);
@@ -178,7 +204,7 @@ export const SocketsView: React.FC<Props> = ({
     category: 'custom',
     model: 'Auto-Route',
     mindset: '',
-    tools: ['web_search', 'workspace_read'] as string[],
+    tools: ['web_search', 'workspace_read', 'memory_search'] as string[],
     requireApproval: true,
     maxSteps: 5,
     enabled: true,
@@ -195,6 +221,49 @@ export const SocketsView: React.FC<Props> = ({
   const [error, setError] = useState('');
 
   const onlineProviders = new Set(providers.filter((p) => p.online).map((p) => p.name));
+
+  const handleSyncLiveCatalog = async (forceRefresh = true) => {
+    setCatalogBusy(true);
+    setError('');
+    try {
+      const res = await apiFetch<{
+        source: string;
+        total: number;
+        curated: LiveCatalogModel[];
+        liveOpenRouter: LiveCatalogModel[];
+      }>(`/api/models/live-catalog?refresh=${forceRefresh ? 'true' : 'false'}`, token);
+      const combined = [...(res.curated || []), ...(res.liveOpenRouter || [])];
+      const seen = new Set<string>();
+      const deduped = combined.filter((m) => {
+        if (seen.has(m.label)) return false;
+        seen.add(m.label);
+        return true;
+      });
+      setLiveCatalog(deduped);
+      setCatalogSource(`${res.source} (${res.total} live models indexed)`);
+    } catch (err: unknown) {
+      setError((err as Error).message || 'Could not sync live catalog.');
+    } finally {
+      setCatalogBusy(false);
+    }
+  };
+
+  const handleAssignLiveModel = async (modelLabel: string) => {
+    setBusy(true);
+    setError('');
+    try {
+      const res = await apiFetch<{ sockets: ModelSocket[] }>('/api/sockets/bulk', token, {
+        method: 'PUT',
+        body: JSON.stringify({ assignments: { [catalogTargetSocket]: modelLabel } }),
+      });
+      onSocketsChange(res.sockets);
+      setNotice(`Plugged "${modelLabel}" into ${catalogTargetSocket} socket.`);
+    } catch (err: unknown) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const isModelReady = (modelLabel: string) => {
     const prov = providerForModel(modelLabel);
@@ -562,6 +631,109 @@ export const SocketsView: React.FC<Props> = ({
                 </div>
               ))}
             </div>
+          </div>
+
+          {/* Live Real-Time OpenRouter + Direct Model Catalog Sync */}
+          <div style={{ display: 'grid', gap: 10, paddingTop: 10, borderTop: '1px solid var(--ed-line)' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
+              <div>
+                <div style={{ fontSize: '0.86rem', fontWeight: 700, color: 'var(--ink-strong)' }}>
+                  Live Multi-Provider &amp; OpenRouter Catalog Sync
+                </div>
+                <div style={{ fontSize: '0.78rem', color: 'var(--ink-muted)' }}>
+                  Fetch live active models &amp; real-time $/1M pricing directly from OpenRouter (Grok, Kimi, Qwen, Mistral, GLM, Gemma Free &amp; more) so models never go stale.
+                </div>
+              </div>
+              <button
+                type="button"
+                className="btn-3d btn-3d-sm btn-3d-pine"
+                disabled={catalogBusy}
+                onClick={() => void handleSyncLiveCatalog(true)}
+              >
+                <RefreshCw size={14} /> {catalogBusy ? 'Syncing...' : liveCatalog.length ? 'Refresh Live Models' : 'Sync Live Catalog'}
+              </button>
+            </div>
+
+            {catalogSource && (
+              <div style={{ fontSize: '0.76rem', color: 'var(--sage)', fontWeight: 600 }}>
+                Synced: {catalogSource}
+              </div>
+            )}
+
+            {liveCatalog.length > 0 && (
+              <div style={{ display: 'grid', gap: 10 }}>
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  <input
+                    className="well-input"
+                    style={{ flex: '1 1 220px' }}
+                    placeholder="Filter live models (e.g., free, grok, kimi, qwen, claude, gemini, deepseek)..."
+                    value={catalogSearch}
+                    onChange={(e) => setCatalogSearch(e.target.value)}
+                  />
+                  <select
+                    className="well-input"
+                    style={{ flex: '0 1 190px' }}
+                    value={catalogTargetSocket}
+                    onChange={(e) => setCatalogTargetSocket(e.target.value)}
+                  >
+                    {sockets.filter((s) => !s.protectedModel).map((s) => (
+                      <option key={s.id} value={s.id}>Target: {s.name}</option>
+                    ))}
+                  </select>
+                </div>
+
+                <div style={{ display: 'grid', gap: 6, maxHeight: 280, overflowY: 'auto', paddingRight: 4 }}>
+                  {liveCatalog
+                    .filter((m) => {
+                      const q = catalogSearch.trim().toLowerCase();
+                      if (!q) return true;
+                      return (
+                        m.label.toLowerCase().includes(q) ||
+                        m.apiId.toLowerCase().includes(q) ||
+                        m.provider.toLowerCase().includes(q) ||
+                        (m.bestFor || '').toLowerCase().includes(q) ||
+                        m.tier.toLowerCase().includes(q)
+                      );
+                    })
+                    .slice(0, 35)
+                    .map((m) => (
+                      <div
+                        key={m.label}
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          gap: 10,
+                          flexWrap: 'wrap',
+                          padding: '8px 10px',
+                          borderRadius: 10,
+                          background: 'var(--surface-subtle)',
+                          fontSize: '0.8rem',
+                        }}
+                      >
+                        <div style={{ display: 'grid', gap: 2 }}>
+                          <strong style={{ color: 'var(--ink-strong)' }}>{m.label}</strong>
+                          <span style={{ fontSize: '0.74rem', color: 'var(--ink-muted)' }}>
+                            {m.apiId}
+                            {m.context ? ` · ${Math.round(m.context / 1000)}K ctx` : ''}
+                            {m.inputPerM !== null && m.outputPerM !== null
+                              ? ` · $${m.inputPerM}/$${m.outputPerM} per 1M`
+                              : ''}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          className="btn-3d btn-3d-sm"
+                          disabled={busy}
+                          onClick={() => void handleAssignLiveModel(m.label)}
+                        >
+                          Plug In
+                        </button>
+                      </div>
+                    ))}
+                </div>
+              </div>
+            )}
           </div>
         </section>
       )}

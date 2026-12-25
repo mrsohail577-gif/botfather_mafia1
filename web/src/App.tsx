@@ -11,10 +11,12 @@ import {
   Plug,
   Scale,
   Sun,
+  Zap,
 } from 'lucide-react';
 import { ApiError, apiFetch } from './lib/api';
 import { initFirebaseAuth, signOutUser } from './lib/firebase';
 import type { BootstrapData, LiveAgentSnapshot, NavTab, ThemeMode } from './types';
+import { AutomationsView } from './components/AutomationsView';
 import { BrandLogo } from './components/BrandLogo';
 import { ChatView } from './components/ChatView';
 import { CloneMeshView } from './components/CloneMeshView';
@@ -35,6 +37,7 @@ const NAV_ITEMS: Array<{
 }> = [
   { id: 'chat', label: 'Chat', shortLabel: 'Chat', icon: MessageSquare },
   { id: 'sockets', label: 'Sockets', shortLabel: 'Sockets', icon: Plug },
+  { id: 'automate', label: 'Automate', shortLabel: 'Auto', icon: Zap },
   { id: 'jev', label: 'Jev Judge', shortLabel: 'Jev', icon: Scale },
   { id: 'skills', label: 'Playbooks', shortLabel: 'Skills', icon: BookOpen },
   { id: 'vault', label: 'Vault', shortLabel: 'Vault', icon: KeyRound },
@@ -382,6 +385,45 @@ export const App: React.FC = () => {
               setActiveSessionId(session.id);
               setTab('chat');
             }}
+          />
+        )}
+
+        {tab === 'automate' && (
+          <AutomationsView
+            token={idToken}
+            models={data.models}
+            sockets={data.sockets || []}
+            memories={data.memories || []}
+            automations={data.automations || []}
+            automationRuns={data.automationRuns || []}
+            mcpServers={data.mcpServers || []}
+            goals={data.goals || []}
+            skillDrafts={data.skillDrafts || []}
+            onMemoriesChange={(memories) => setData((prev) => (prev ? { ...prev, memories } : prev))}
+            onAutomationsChange={(automations, runs) =>
+              setData((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      automations,
+                      automationRuns: runs ?? prev.automationRuns,
+                    }
+                  : prev
+              )
+            }
+            onMcpServersChange={(mcpServers) => setData((prev) => (prev ? { ...prev, mcpServers } : prev))}
+            onGoalsChange={(goals) => setData((prev) => (prev ? { ...prev, goals } : prev))}
+            onSkillDraftsChange={(skillDrafts, skills) =>
+              setData((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      skillDrafts,
+                      skills: skills ?? prev.skills,
+                    }
+                  : prev
+              )
+            }
           />
         )}
 

@@ -386,6 +386,12 @@ async def bootstrap(user: AuthUser = Depends(get_current_user)) -> dict[str, Any
         secrets = store.list_secret_logs()
         clone_stats = store.get_clone_readiness()
         sockets = store.load_sockets()
+        memories = store.list_memories(limit=120)
+        automations = store.list_automations(limit=50)
+        automation_runs = store.list_automation_runs(limit=30)
+        mcp_servers = store.list_mcp_servers(include_secrets=False)
+        goals = store.list_goals(limit=30)
+        skill_drafts = store.list_skill_drafts(limit=30)
         return {
             "user": {"uid": user.uid, "email": user.email, "name": user.name, "picture": user.picture},
             "models": ["Auto-Route"] + get_all_models(vault),
@@ -398,6 +404,12 @@ async def bootstrap(user: AuthUser = Depends(get_current_user)) -> dict[str, Any
             "secrets": secrets,
             "cloneStats": clone_stats,
             "sockets": sockets,
+            "memories": memories,
+            "automations": automations,
+            "automationRuns": automation_runs,
+            "mcpServers": mcp_servers,
+            "goals": goals,
+            "skillDrafts": skill_drafts,
             "liveAgents": _build_live_summary(user.uid),
             "latestMission": _LATEST_MISSIONS.get(user.uid),
         }
@@ -799,11 +811,17 @@ async def chat_execute(body: ChatExecuteBody, user: AuthUser = Depends(get_curre
                 model=JEV_PROVIDER_NAME if target_id == "jev" else chosen_model,
             )
 
+        from hq.memory import build_memory_context_block
+
+        owner_memories = store.list_memories(limit=120)
+        owner_mcp_servers = store.list_mcp_servers(include_secrets=True)
+        memory_context = build_memory_context_block(owner_memories, body.prompt)
+
         try:
             outcome = execute_order(
                 owner_id=user.uid,
                 model_label=chosen_model,
-                base_system_prompt=base_system_prompt + live_context,
+                base_system_prompt=base_system_prompt + memory_context + live_context,
                 user_order=body.prompt,
                 history=messages[:-1],
                 vault=vault,
@@ -815,6 +833,9 @@ async def chat_execute(body: ChatExecuteBody, user: AuthUser = Depends(get_curre
                 max_revisions=body.maxRevisions,
                 on_status=_on_status,
                 check_control=lambda: _pop_control(user.uid, target_agent_key),
+                memories=owner_memories,
+                memory_hook=store.save_memory,
+                mcp_servers=owner_mcp_servers,
             )
         except Exception:
             _set_agent_state(user.uid, "orchestrator", phase="ready", progress=100, summary="Ready for next order.")
@@ -929,6 +950,9 @@ async def chat_approve(body: ApprovalActionBody, user: AuthUser = Depends(get_cu
                 model=JEV_PROVIDER_NAME if target_id == "jev" else pending.model_label,
             )
 
+        owner_memories = store.list_memories(limit=120)
+        owner_mcp_servers = store.list_mcp_servers(include_secrets=True)
+
         outcome = resume_pending_approval(
             owner_id=user.uid,
             pending=pending,
@@ -938,6 +962,9 @@ async def chat_approve(body: ApprovalActionBody, user: AuthUser = Depends(get_cu
             require_approval=body.requireApproval,
             on_status=_on_status,
             check_control=lambda: _pop_control(user.uid, "worker"),
+            memories=owner_memories,
+            memory_hook=store.save_memory,
+            mcp_servers=owner_mcp_servers,
         )
 
         if outcome.pending_approval is not None:
@@ -1210,6 +1237,524 @@ async def download_local_mesh_script(user: AuthUser = Depends(get_current_user))
         media_type="text/x-python",
         headers={"Content-Disposition": 'attachment; filename="local_mesh_agent.py"'},
     )
+
+
+# ---------- Live Multi-Provider & OpenRouter Model Catalog ----------
+
+@app.get("/api/models/live-catalog")
+async def get_live_model_catalog(
+    refresh: bool = False, user: AuthUser = Depends(get_current_user)
+) -> dict[str, Any]:
+    from hq.model_catalog import fetch_openrouter_live_models
+
+    _ = user
+    return await asyncio.to_thread(lambda: fetch_openrouter_live_models(force_refresh=refresh))
+
+
+# ---------- Personal Memory & Standing Orders ----------
+
+class MemoryUpsertBody(BaseModel):
+    kind: str = "fact"
+    title: str = ""
+    content: str = Field(..., min_length=1, max_length=2400)
+    tags: list[str] = Field(default_factory=list)
+    importance: int = Field(default=3, ge=1, le=5)
+    active: bool = True
+
+
+@app.get("/api/memories")
+async def list_memories_api(user: AuthUser = Depends(get_current_user)) -> dict[str, Any]:
+    items = await asyncio.to_thread(lambda: _get_store(user).list_memories())
+    return {"memories": items}
+
+
+@app.post("/api/memories")
+async def create_memory_api(body: MemoryUpsertBody, user: AuthUser = Depends(get_current_user)) -> dict[str, Any]:
+    def _save():
+        store = _get_store(user)
+        item = store.save_memory(body.model_dump())
+        return {"memory": item, "memories": store.list_memories()}
+
+    return await asyncio.to_thread(_save)
+
+
+@app.put("/api/memories/{memory_id}")
+async def update_memory_api(
+    memory_id: str, body: MemoryUpsertBody, user: AuthUser = Depends(get_current_user)
+) -> dict[str, Any]:
+    def _save():
+        store = _get_store(user)
+        item = store.save_memory(body.model_dump(), memory_id=memory_id)
+        return {"memory": item, "memories": store.list_memories()}
+
+    return await asyncio.to_thread(_save)
+
+
+@app.delete("/api/memories/{memory_id}")
+async def delete_memory_api(memory_id: str, user: AuthUser = Depends(get_current_user)) -> dict[str, Any]:
+    def _del():
+        store = _get_store(user)
+        store.delete_memory(memory_id)
+        return {"memories": store.list_memories()}
+
+    return await asyncio.to_thread(_del)
+
+
+# ---------- Autonomous Personal Automations, Cron & Webhooks ----------
+
+class AutomationUpsertBody(BaseModel):
+    name: str = Field(..., min_length=1, max_length=120)
+    description: str = ""
+    prompt: str = Field(..., min_length=1, max_length=8000)
+    triggerType: str = "schedule"
+    cron: str = "0 8 * * *"
+    socketId: str = "researcher"
+    model: str = "Auto-Route"
+    tools: list[str] = Field(default_factory=lambda: ["web_search", "memory_search", "memory_save"])
+    activeHoursStart: int | None = None
+    activeHoursEnd: int | None = None
+    allowNoReply: bool = True
+    notifyWebhookUrl: str = ""
+    enabled: bool = True
+
+
+@app.get("/api/automations")
+async def list_automations_api(user: AuthUser = Depends(get_current_user)) -> dict[str, Any]:
+    def _load():
+        store = _get_store(user)
+        return {
+            "automations": store.list_automations(),
+            "runs": store.list_automation_runs(limit=30),
+        }
+
+    return await asyncio.to_thread(_load)
+
+
+@app.post("/api/automations")
+async def create_automation_api(
+    body: AutomationUpsertBody, user: AuthUser = Depends(get_current_user)
+) -> dict[str, Any]:
+    def _save():
+        store = _get_store(user)
+        item = store.save_automation(body.model_dump())
+        return {"automation": item, "automations": store.list_automations()}
+
+    return await asyncio.to_thread(_save)
+
+
+@app.put("/api/automations/{auto_id}")
+async def update_automation_api(
+    auto_id: str, body: AutomationUpsertBody, user: AuthUser = Depends(get_current_user)
+) -> dict[str, Any]:
+    def _save():
+        store = _get_store(user)
+        item = store.save_automation(body.model_dump(), automation_id=auto_id)
+        return {"automation": item, "automations": store.list_automations()}
+
+    return await asyncio.to_thread(_save)
+
+
+@app.delete("/api/automations/{auto_id}")
+async def delete_automation_api(auto_id: str, user: AuthUser = Depends(get_current_user)) -> dict[str, Any]:
+    def _del():
+        store = _get_store(user)
+        store.delete_automation(auto_id)
+        return {"automations": store.list_automations()}
+
+    return await asyncio.to_thread(_del)
+
+
+@app.post("/api/automations/{auto_id}/run")
+async def run_automation_now_api(auto_id: str, user: AuthUser = Depends(get_current_user)) -> dict[str, Any]:
+    from hq.automations import execute_automation_run
+
+    def _run():
+        store = _get_store(user)
+        auto = store.get_automation(auto_id)
+        if not auto:
+            raise HTTPException(status_code=404, detail="Automation not found.")
+        vault = store.load_vault()
+        sockets = store.load_sockets()
+        memories = store.list_memories(limit=120)
+        mcp_servers = store.list_mcp_servers(include_secrets=True)
+        run_rec = execute_automation_run(
+            owner_id=user.uid,
+            automation=auto,
+            sockets=sockets,
+            memories=memories,
+            mcp_servers=mcp_servers,
+            vault=vault,
+            trigger_source="manual",
+            respect_quiet_hours=False,
+            memory_hook=store.save_memory,
+        )
+        saved_run = store.log_automation_run(run_rec)
+        return {
+            "run": saved_run,
+            "automations": store.list_automations(),
+            "runs": store.list_automation_runs(limit=30),
+        }
+
+    return await asyncio.to_thread(_run)
+
+
+@app.post("/api/webhooks/{automation_id}")
+async def incoming_automation_webhook(
+    automation_id: str,
+    request: Request,
+    x_webhook_secret: str | None = Header(default=None),
+) -> dict[str, Any]:
+    """Authenticated external webhook trigger for n8n, Telegram, Zapier, GitHub, or Apple Shortcuts."""
+    import secrets as _secrets
+    from hq.automations import execute_automation_run
+    from hq.storage import lookup_automation_doc_unscoped
+
+    provided = (x_webhook_secret or request.query_params.get("secret") or "").strip()
+    if not provided:
+        raise HTTPException(status_code=401, detail="Missing webhook secret.")
+
+    try:
+        raw_body = await request.json()
+        event_payload = raw_body if isinstance(raw_body, dict) else {"data": raw_body}
+    except Exception:
+        event_payload = {}
+
+    def _run():
+        auto = lookup_automation_doc_unscoped(automation_id)
+        if not auto or not auto.get("enabled", True):
+            raise HTTPException(status_code=404, detail="Automation webhook not found or disabled.")
+        expected = str(auto.get("webhookSecret") or "")
+        if not expected or not _secrets.compare_digest(expected, provided):
+            raise HTTPException(status_code=403, detail="Invalid webhook secret.")
+
+        owner_id = str(auto.get("ownerId") or "")
+        if not owner_id:
+            raise HTTPException(status_code=500, detail="Automation missing owner scope.")
+        store = HQStore(owner_id)
+        run_rec = execute_automation_run(
+            owner_id=owner_id,
+            automation=auto,
+            sockets=store.load_sockets(),
+            memories=store.list_memories(limit=120),
+            mcp_servers=store.list_mcp_servers(include_secrets=True),
+            vault=store.load_vault(),
+            trigger_source="webhook",
+            event_payload=event_payload,
+            respect_quiet_hours=True,
+            memory_hook=store.save_memory,
+        )
+        saved_run = store.log_automation_run(run_rec)
+        return {"ok": True, "status": saved_run.get("status"), "runId": saved_run.get("id")}
+
+    return await asyncio.to_thread(_run)
+
+
+@app.post("/api/automations/tick")
+async def scheduler_automations_tick(
+    x_scheduler_token: str | None = Header(default=None),
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
+    """Authenticated cron tick endpoint (accepts owner Bearer token or derived Cloud Scheduler token)."""
+    import hashlib
+    import os
+    import secrets as _secrets
+    from hq.automations import cron_matches_now, execute_automation_run
+    from hq.storage import list_due_scheduled_automations
+
+    authed = False
+    if authorization and authorization.startswith("Bearer "):
+        out = verify_single_user_token(authorization[7:].strip())
+        authed = bool(out.authenticated)
+    elif x_scheduler_token:
+        master = os.environ.get("VAULT_MASTER_KEY", "").strip()
+        if master:
+            expected_tok = hashlib.sha256(f"botfather-scheduler:{master}".encode("utf-8")).hexdigest()[:40]
+            authed = _secrets.compare_digest(expected_tok, x_scheduler_token.strip())
+
+    if not authed:
+        raise HTTPException(status_code=401, detail="Unauthorized scheduler tick.")
+
+    def _tick():
+        due = list_due_scheduled_automations()
+        executed = 0
+        results: list[dict[str, Any]] = []
+        for auto in due:
+            if not cron_matches_now(str(auto.get("cron") or "")):
+                continue
+            owner_id = str(auto.get("ownerId") or "")
+            if not owner_id:
+                continue
+            store = HQStore(owner_id)
+            run_rec = execute_automation_run(
+                owner_id=owner_id,
+                automation=auto,
+                sockets=store.load_sockets(),
+                memories=store.list_memories(limit=120),
+                mcp_servers=store.list_mcp_servers(include_secrets=True),
+                vault=store.load_vault(),
+                trigger_source="schedule",
+                respect_quiet_hours=True,
+                memory_hook=store.save_memory,
+            )
+            saved = store.log_automation_run(run_rec)
+            executed += 1
+            results.append({"automationId": auto["id"], "status": saved.get("status")})
+        return {"checked": len(due), "executed": executed, "results": results}
+
+    return await asyncio.to_thread(_tick)
+
+
+# ---------- Remote MCP ("USB-C for Agents") Connectors ----------
+
+class McpServerUpsertBody(BaseModel):
+    name: str = Field(..., min_length=1, max_length=100)
+    url: str = Field(..., min_length=8, max_length=500)
+    authHeader: str = "Authorization"
+    authToken: str = ""
+    clearAuth: bool = False
+    enabled: bool = True
+    requireApproval: bool = True
+
+
+@app.get("/api/mcp")
+async def list_mcp_api(user: AuthUser = Depends(get_current_user)) -> dict[str, Any]:
+    items = await asyncio.to_thread(lambda: _get_store(user).list_mcp_servers(include_secrets=False))
+    return {"mcpServers": items}
+
+
+@app.post("/api/mcp")
+async def create_mcp_api(body: McpServerUpsertBody, user: AuthUser = Depends(get_current_user)) -> dict[str, Any]:
+    ok_url, msg = validate_http_url(body.url)
+    if not ok_url:
+        raise HTTPException(status_code=400, detail=msg)
+
+    def _save():
+        store = _get_store(user)
+        item = store.save_mcp_server(body.model_dump())
+        return {"mcpServer": item, "mcpServers": store.list_mcp_servers(include_secrets=False)}
+
+    return await asyncio.to_thread(_save)
+
+
+@app.put("/api/mcp/{server_id}")
+async def update_mcp_api(
+    server_id: str, body: McpServerUpsertBody, user: AuthUser = Depends(get_current_user)
+) -> dict[str, Any]:
+    ok_url, msg = validate_http_url(body.url)
+    if not ok_url:
+        raise HTTPException(status_code=400, detail=msg)
+
+    def _save():
+        store = _get_store(user)
+        item = store.save_mcp_server(body.model_dump(), server_id=server_id)
+        return {"mcpServer": item, "mcpServers": store.list_mcp_servers(include_secrets=False)}
+
+    return await asyncio.to_thread(_save)
+
+
+@app.delete("/api/mcp/{server_id}")
+async def delete_mcp_api(server_id: str, user: AuthUser = Depends(get_current_user)) -> dict[str, Any]:
+    def _del():
+        store = _get_store(user)
+        store.delete_mcp_server(server_id)
+        return {"mcpServers": store.list_mcp_servers(include_secrets=False)}
+
+    return await asyncio.to_thread(_del)
+
+
+@app.post("/api/mcp/{server_id}/discover")
+async def discover_mcp_api(server_id: str, user: AuthUser = Depends(get_current_user)) -> dict[str, Any]:
+    from hq.mcp_client import discover_mcp_tools
+
+    def _discover():
+        store = _get_store(user)
+        servers = store.list_mcp_servers(include_secrets=True)
+        srv = next((s for s in servers if s["id"] == server_id), None)
+        if not srv:
+            raise HTTPException(status_code=404, detail="MCP server not found.")
+        ok, tools, status_msg = discover_mcp_tools(srv)
+        updated = store.save_mcp_server(
+            {
+                "name": srv["name"],
+                "url": srv["url"],
+                "authHeader": srv["authHeader"],
+                "enabled": srv["enabled"],
+                "requireApproval": srv["requireApproval"],
+                "tools": tools if ok else srv.get("tools", []),
+                "lastStatus": status_msg,
+            },
+            server_id=server_id,
+        )
+        return {
+            "ok": ok,
+            "message": status_msg,
+            "mcpServer": updated,
+            "mcpServers": store.list_mcp_servers(include_secrets=False),
+        }
+
+    return await asyncio.to_thread(_discover)
+
+
+# ---------- Persistent Multi-Step Goals (Plan-Execute-Checkpoint) ----------
+
+class GoalCreateBody(BaseModel):
+    title: str = ""
+    objective: str = Field(..., min_length=3, max_length=8000)
+    runImmediately: bool = False
+    autoJev: bool = True
+
+
+@app.get("/api/goals")
+async def list_goals_api(user: AuthUser = Depends(get_current_user)) -> dict[str, Any]:
+    items = await asyncio.to_thread(lambda: _get_store(user).list_goals())
+    return {"goals": items}
+
+
+@app.post("/api/goals")
+async def create_goal_api(body: GoalCreateBody, user: AuthUser = Depends(get_current_user)) -> dict[str, Any]:
+    from hq.goals import execute_goal_with_checkpoints, plan_goal_steps
+
+    def _create():
+        store = _get_store(user)
+        vault = store.load_vault()
+        sockets = store.load_sockets()
+        memories = store.list_memories(limit=120)
+        ok, steps, planner_model, err = plan_goal_steps(
+            objective=body.objective,
+            sockets=sockets,
+            memories=memories,
+            vault=vault,
+        )
+        if not ok:
+            raise HTTPException(status_code=400, detail=err or "Goal planning failed.")
+        goal = store.save_goal(
+            {
+                "title": body.title.strip() or body.objective.strip().splitlines()[0][:80],
+                "objective": body.objective.strip(),
+                "plannerModel": planner_model,
+                "status": "planned",
+                "steps": steps,
+            }
+        )
+        if body.runImmediately:
+            mcp_servers = store.list_mcp_servers(include_secrets=True)
+            goal = execute_goal_with_checkpoints(
+                owner_id=user.uid,
+                goal=goal,
+                sockets=sockets,
+                memories=memories,
+                mcp_servers=mcp_servers,
+                vault=vault,
+                auto_jev=body.autoJev,
+                on_checkpoint=lambda g: store.save_goal(g, goal_id=g["id"]),
+                memory_hook=store.save_memory,
+            )
+        return {"goal": goal, "goals": store.list_goals()}
+
+    return await asyncio.to_thread(_create)
+
+
+@app.post("/api/goals/{goal_id}/execute")
+async def execute_or_resume_goal_api(goal_id: str, user: AuthUser = Depends(get_current_user)) -> dict[str, Any]:
+    from hq.goals import execute_goal_with_checkpoints
+
+    def _exec():
+        store = _get_store(user)
+        goal = store.get_goal(goal_id)
+        if not goal:
+            raise HTTPException(status_code=404, detail="Goal not found.")
+        updated = execute_goal_with_checkpoints(
+            owner_id=user.uid,
+            goal=goal,
+            sockets=store.load_sockets(),
+            memories=store.list_memories(limit=120),
+            mcp_servers=store.list_mcp_servers(include_secrets=True),
+            vault=store.load_vault(),
+            auto_jev=True,
+            on_checkpoint=lambda g: store.save_goal(g, goal_id=g["id"]),
+            memory_hook=store.save_memory,
+        )
+        return {"goal": updated, "goals": store.list_goals()}
+
+    return await asyncio.to_thread(_exec)
+
+
+@app.delete("/api/goals/{goal_id}")
+async def delete_goal_api(goal_id: str, user: AuthUser = Depends(get_current_user)) -> dict[str, Any]:
+    def _del():
+        store = _get_store(user)
+        store.delete_goal(goal_id)
+        return {"goals": store.list_goals()}
+
+    return await asyncio.to_thread(_del)
+
+
+# ---------- Self-Learning Skill Drafts Workshop ----------
+
+class SkillDistillBody(BaseModel):
+    topic: str = Field(..., min_length=2, max_length=160)
+    notes: str = Field(..., min_length=5, max_length=8000)
+
+
+@app.get("/api/skill-drafts")
+async def list_skill_drafts_api(user: AuthUser = Depends(get_current_user)) -> dict[str, Any]:
+    items = await asyncio.to_thread(lambda: _get_store(user).list_skill_drafts())
+    return {"skillDrafts": items}
+
+
+@app.post("/api/skill-drafts/distill")
+async def distill_skill_draft_api(
+    body: SkillDistillBody, user: AuthUser = Depends(get_current_user)
+) -> dict[str, Any]:
+    from hq.goals import distill_skill_draft
+
+    def _distill():
+        store = _get_store(user)
+        ok, draft_data, err = distill_skill_draft(
+            topic=body.topic,
+            transcript_or_notes=body.notes,
+            vault=store.load_vault(),
+        )
+        if not ok:
+            raise HTTPException(status_code=400, detail=err or "Could not distill skill draft.")
+        saved = store.save_skill_draft(draft_data)
+        return {"draft": saved, "skillDrafts": store.list_skill_drafts()}
+
+    return await asyncio.to_thread(_distill)
+
+
+@app.post("/api/skill-drafts/{draft_id}/approve")
+async def approve_skill_draft_api(draft_id: str, user: AuthUser = Depends(get_current_user)) -> dict[str, Any]:
+    def _approve():
+        store = _get_store(user)
+        drafts = store.list_skill_drafts()
+        draft = next((d for d in drafts if d["id"] == draft_id), None)
+        if not draft:
+            raise HTTPException(status_code=404, detail="Skill draft not found.")
+        skill = store.save_skill(
+            name=draft["name"],
+            description=draft.get("description", ""),
+            prompt=draft["prompt"],
+            default_model=draft.get("defaultModel", "Auto-Route"),
+        )
+        store.delete_skill_draft(draft_id)
+        return {
+            "skill": skill,
+            "skills": store.list_skills(),
+            "skillDrafts": store.list_skill_drafts(),
+        }
+
+    return await asyncio.to_thread(_approve)
+
+
+@app.delete("/api/skill-drafts/{draft_id}")
+async def delete_skill_draft_api(draft_id: str, user: AuthUser = Depends(get_current_user)) -> dict[str, Any]:
+    def _del():
+        store = _get_store(user)
+        store.delete_skill_draft(draft_id)
+        return {"skillDrafts": store.list_skill_drafts()}
+
+    return await asyncio.to_thread(_del)
 
 
 # ---------- Static Assets & SPA Fallback ----------
