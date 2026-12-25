@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Cpu, Download, Laptop, ShieldCheck, Smartphone } from 'lucide-react';
+import { Cpu, Download, FileCode2, Laptop, Network, ShieldCheck, Smartphone } from 'lucide-react';
 import { apiDownloadText } from '../lib/api';
 import type { CloneStats } from '../types';
 import { TiltCard3D } from './TiltCard3D';
@@ -11,27 +11,61 @@ interface Props {
 
 export const CloneMeshView: React.FC<Props> = ({ token, stats }) => {
   const [exporting, setExporting] = useState(false);
+  const [minScore, setMinScore] = useState('8.0');
+  const [modelKey, setModelKey] = useState('qwen3b');
   const [notice, setNotice] = useState('');
 
   const pct = Math.min(100, Math.round((stats.verifiedTrainingPairs / Math.max(1, stats.targetPairs)) * 100));
+
+  const triggerDownload = (content: string, filename: string, mime: string) => {
+    const blob = new Blob([content], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
 
   const handleExport = async () => {
     setExporting(true);
     setNotice('');
     try {
-      const jsonl = await apiDownloadText('/api/clone/export', token);
+      const jsonl = await apiDownloadText(`/api/clone/export?min_score=${encodeURIComponent(minScore)}`, token);
       if (!jsonl.trim()) {
-        setNotice('No Jev-approved examples saved yet. Chat with Jev Auto-Grade active to collect high-quality training pairs.');
+        setNotice('No Jev-approved examples match this threshold yet. Chat with Jev Auto-Grade active to collect pairs.');
         return;
       }
-      const blob = new Blob([jsonl], { type: 'application/x-ndjson;charset=utf-8' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = 'botfather_clone_training.jsonl';
-      a.click();
-      URL.revokeObjectURL(url);
-      setNotice('Exported Jev-verified JSONL dataset ready for local 2B–4B Unsloth QLoRA fine-tuning.');
+      triggerDownload(jsonl, 'botfather_clone_training.jsonl', 'application/x-ndjson;charset=utf-8');
+      setNotice('Exported filtered Jev-verified JSONL dataset ready for local 2B–4B Unsloth QLoRA fine-tuning.');
+    } catch (err: unknown) {
+      setNotice((err as Error).message);
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const handleDownloadTrainScript = async () => {
+    setExporting(true);
+    setNotice('');
+    try {
+      const py = await apiDownloadText(`/api/clone/train-script?model_key=${encodeURIComponent(modelKey)}`, token);
+      triggerDownload(py, 'train_personal_clone.py', 'text/x-python;charset=utf-8');
+      setNotice('Downloaded train_personal_clone.py (Unsloth QLoRA -> Q4_K_M GGUF & MLX LoRA).');
+    } catch (err: unknown) {
+      setNotice((err as Error).message);
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const handleDownloadMeshScript = async () => {
+    setExporting(true);
+    setNotice('');
+    try {
+      const py = await apiDownloadText('/api/clone/mesh-script', token);
+      triggerDownload(py, 'local_mesh_agent.py', 'text/x-python;charset=utf-8');
+      setNotice('Downloaded local_mesh_agent.py (strictly local-only device node for Tailscale/WireGuard).');
     } catch (err: unknown) {
       setNotice((err as Error).message);
     } finally {
@@ -45,12 +79,12 @@ export const CloneMeshView: React.FC<Props> = ({ token, stats }) => {
         <div>
           <h1>Personal Clone &amp; Device Mesh</h1>
           <p>
-            Reserved Phase 2 studio for your private 2B–4B local clone and encrypted cross-device
-            ecosystem across Apple, Windows, and Android.
+            Phase 2 studio for your private 2B–4B local clone and encrypted cross-device ecosystem across Apple,
+            Windows, and Android.
           </p>
         </div>
         <button type="button" className="btn-3d btn-3d-orange btn-3d-sm" disabled={exporting} onClick={handleExport}>
-          <Download size={15} /> {exporting ? 'Exporting...' : 'Export Training JSONL'}
+          <Download size={15} /> {exporting ? 'Preparing...' : 'Export Training JSONL'}
         </button>
       </header>
 
@@ -79,6 +113,42 @@ export const CloneMeshView: React.FC<Props> = ({ token, stats }) => {
         </div>
       </div>
 
+      {/* Phase 2 Starter Kit Downloads */}
+      <div className="card-3d" style={{ display: 'grid', gap: 14 }}>
+        <strong style={{ fontFamily: 'var(--font-display)', fontSize: '1.04rem' }}>
+          Phase 2 Starter Kit — Dataset Filter &amp; Local Scripts
+        </strong>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 12 }}>
+          <div className="field-stack">
+            <label className="field-label" htmlFor="cm-score">Jev Minimum Score Filter</label>
+            <select id="cm-score" className="well-select" value={minScore} onChange={(e) => setMinScore(e.target.value)}>
+              <option value="0">All Jev PASS turns</option>
+              <option value="8.0">Score ≥ 8.0 / 10 (Recommended)</option>
+              <option value="9.0">Score ≥ 9.0 / 10 (Strict Gold)</option>
+            </select>
+          </div>
+          <div className="field-stack">
+            <label className="field-label" htmlFor="cm-model">Target Local 2B–4B Base Model</label>
+            <select id="cm-model" className="well-select" value={modelKey} onChange={(e) => setModelKey(e.target.value)}>
+              <option value="qwen3b">Qwen2.5-3B-Instruct (~2.0 GB GGUF)</option>
+              <option value="gemma4b">Gemma-3-4B-IT (~2.6 GB GGUF)</option>
+              <option value="llama3b">Llama-3.2-3B-Instruct (~2.0 GB GGUF)</option>
+            </select>
+          </div>
+        </div>
+        <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+          <button type="button" className="btn-3d btn-3d-orange btn-3d-sm" disabled={exporting} onClick={handleExport}>
+            <Download size={14} /> Export Filtered JSONL
+          </button>
+          <button type="button" className="btn-3d btn-3d-pine btn-3d-sm" disabled={exporting} onClick={handleDownloadTrainScript}>
+            <FileCode2 size={14} /> Download Unsloth Trainer (.py)
+          </button>
+          <button type="button" className="btn-3d btn-3d-sm" disabled={exporting} onClick={handleDownloadMeshScript}>
+            <Network size={14} /> Download Private Mesh Node (.py)
+          </button>
+        </div>
+      </div>
+
       <TiltCard3D variant="pine" style={{ display: 'grid', gap: 14 }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, fontFamily: 'var(--font-display)', fontWeight: 700, fontSize: '1.08rem', color: '#FFFFFF' }}>
@@ -90,9 +160,9 @@ export const CloneMeshView: React.FC<Props> = ({ token, stats }) => {
           <div className="tube-fill" style={{ width: `${Math.max(pct, 4)}%` }} />
         </div>
         <p style={{ margin: 0, fontSize: '0.9rem', color: 'rgba(255,255,255,0.82)' }}>
-          As you work in Botfather Mafia with Gemini, DeepSeek, OpenAI, and Claude, every Jev-approved
-          output builds your private dataset. Once core orchestration is finalized, we will fine-tune your personal
-          2B–4B model with Unsloth QLoRA and connect it to local memory.
+          As you work in Botfather Mafia with Gemini, DeepSeek, OpenAI, and Claude, every Jev-approved output builds
+          your private dataset. Export the JSONL and run the downloaded Unsloth script on your PC/Mac to compile your
+          personal 2B–4B GGUF &amp; MLX clone.
         </p>
       </TiltCard3D>
 
@@ -136,8 +206,8 @@ export const CloneMeshView: React.FC<Props> = ({ token, stats }) => {
         <div>
           <strong style={{ fontFamily: 'var(--font-display)', fontSize: '1rem' }}>Strict Local Privacy Firewall</strong>
           <p style={{ margin: '4px 0 0 0', fontSize: '0.88rem', color: 'var(--ink-muted)' }}>
-            Family photos, personal documents, and cross-device searches will stay strictly inside your
-            encrypted private device mesh and will never be sent to external AI providers.
+            Family photos, personal documents, and cross-device searches stay strictly inside your encrypted private
+            device mesh and are never sent to external cloud AI providers.
           </p>
         </div>
       </div>

@@ -179,6 +179,22 @@ class HQCoreTests(unittest.TestCase):
         self.assertFalse(by_id["security_lead"]["builtin"])
         self.assertEqual(by_id["security_lead"]["model"], "Claude Sonnet 4")
 
+    def test_clone_and_mesh_starter_scripts(self) -> None:
+        from fastapi.testclient import TestClient
+        import api
+        from hq.clone_kit import build_local_mesh_agent_script, build_unsloth_training_script
+
+        train_src = build_unsloth_training_script("gemma4b")
+        mesh_src = build_local_mesh_agent_script()
+        compile(train_src, "train_personal_clone.py", "exec")
+        compile(mesh_src, "local_mesh_agent.py", "exec")
+        self.assertIn("gemma-3-4b", train_src)
+        self.assertIn("Refusing to bind 0.0.0.0", mesh_src)
+
+        client = TestClient(api.app)
+        self.assertEqual(client.get("/api/clone/train-script").status_code, 401)
+        self.assertEqual(client.get("/api/clone/mesh-script").status_code, 401)
+
 
 if __name__ == "__main__":
     unittest.main()

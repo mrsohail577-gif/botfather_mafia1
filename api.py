@@ -1147,15 +1147,44 @@ async def test_provider(body: TestProviderBody, user: AuthUser = Depends(get_cur
     return await asyncio.to_thread(_run)
 
 
-# ---------- Personal Clone Dataset Export ----------
+# ---------- Personal Clone Dataset Export & Phase 2 Starter Kit ----------
 
 @app.get("/api/clone/export")
-async def export_clone_dataset(user: AuthUser = Depends(get_current_user)) -> PlainTextResponse:
-    content = await asyncio.to_thread(lambda: _get_store(user).export_clone_jsonl())
+async def export_clone_dataset(
+    min_score: float = 0.0, user: AuthUser = Depends(get_current_user)
+) -> PlainTextResponse:
+    clamped = max(0.0, min(10.0, float(min_score)))
+    content = await asyncio.to_thread(lambda: _get_store(user).export_clone_jsonl(min_score=clamped))
     return PlainTextResponse(
         content=content,
         media_type="application/x-ndjson",
         headers={"Content-Disposition": 'attachment; filename="botfather_clone_training.jsonl"'},
+    )
+
+
+@app.get("/api/clone/train-script")
+async def download_clone_train_script(
+    model_key: str = "qwen3b", user: AuthUser = Depends(get_current_user)
+) -> PlainTextResponse:
+    from hq.clone_kit import build_unsloth_training_script
+
+    _ = user
+    return PlainTextResponse(
+        content=build_unsloth_training_script(model_key),
+        media_type="text/x-python",
+        headers={"Content-Disposition": 'attachment; filename="train_personal_clone.py"'},
+    )
+
+
+@app.get("/api/clone/mesh-script")
+async def download_local_mesh_script(user: AuthUser = Depends(get_current_user)) -> PlainTextResponse:
+    from hq.clone_kit import build_local_mesh_agent_script
+
+    _ = user
+    return PlainTextResponse(
+        content=build_local_mesh_agent_script(),
+        media_type="text/x-python",
+        headers={"Content-Disposition": 'attachment; filename="local_mesh_agent.py"'},
     )
 
 
