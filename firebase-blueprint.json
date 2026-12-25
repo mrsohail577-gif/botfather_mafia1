@@ -1,0 +1,224 @@
+{
+  "entities": {
+    "VaultRecord": {
+      "title": "Encrypted Vault",
+      "description": "Encrypted API credentials and custom endpoint configurations for the authorized executive owner.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the single authorized owner.",
+          "maxLength": 128
+        },
+        "encryptedPayload": {
+          "type": "string",
+          "description": "Fernet-encrypted JSON payload containing standard and custom API keys.",
+          "maxLength": 65536
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "ISO-8601 UTC timestamp of the last vault update.",
+          "maxLength": 64
+        }
+      },
+      "required": ["ownerId", "encryptedPayload", "updatedAt"]
+    },
+    "ChatSession": {
+      "title": "Chat Session",
+      "description": "Persistent multi-turn executive command chat with routing, skill attachment, tool traces, and Jev audit notes.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the session owner.",
+          "maxLength": 128
+        },
+        "title": {
+          "type": "string",
+          "description": "Human-readable session title.",
+          "maxLength": 200
+        },
+        "workerModel": {
+          "type": "string",
+          "description": "Selected worker model or Auto-Route.",
+          "maxLength": 120
+        },
+        "skillId": {
+          "type": "string",
+          "description": "Optional attached skill ID.",
+          "maxLength": 128
+        },
+        "messages": {
+          "type": "array",
+          "description": "Ordered list of chat messages, agent tool traces, and Jev verdicts."
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "ISO-8601 UTC creation timestamp.",
+          "maxLength": 64
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "ISO-8601 UTC last update timestamp.",
+          "maxLength": 64
+        }
+      },
+      "required": ["ownerId", "title", "messages", "createdAt", "updatedAt"]
+    },
+    "Skill": {
+      "title": "Skill SOP",
+      "description": "Reusable specialist agent prompt and SOP stored in the Library.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the skill owner.",
+          "maxLength": 128
+        },
+        "slug": {
+          "type": "string",
+          "description": "URL-safe lowercase skill identifier.",
+          "maxLength": 80,
+          "pattern": "^[a-z0-9][a-z0-9_-]{0,79}$"
+        },
+        "name": {
+          "type": "string",
+          "description": "Display name of the skill.",
+          "maxLength": 120
+        },
+        "description": {
+          "type": "string",
+          "description": "Short summary of when to apply the skill.",
+          "maxLength": 400
+        },
+        "prompt": {
+          "type": "string",
+          "description": "System prompt and SOP instructions.",
+          "maxLength": 32000
+        },
+        "defaultModel": {
+          "type": "string",
+          "description": "Preferred worker model for this skill.",
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "ISO-8601 UTC creation timestamp.",
+          "maxLength": 64
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "ISO-8601 UTC last update timestamp.",
+          "maxLength": 64
+        }
+      },
+      "required": ["ownerId", "slug", "name", "prompt", "createdAt", "updatedAt"]
+    },
+    "SecretLog": {
+      "title": "Secret Room Entry",
+      "description": "Encrypted executive note stored in the isolated Secret Room.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the entry owner.",
+          "maxLength": 128
+        },
+        "title": {
+          "type": "string",
+          "description": "Title of the classified entry.",
+          "maxLength": 200
+        },
+        "encryptedBody": {
+          "type": "string",
+          "description": "Fernet-encrypted body payload.",
+          "maxLength": 65536
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "ISO-8601 UTC creation timestamp.",
+          "maxLength": 64
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "ISO-8601 UTC last update timestamp.",
+          "maxLength": 64
+        }
+      },
+      "required": ["ownerId", "title", "encryptedBody", "createdAt", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "Jev Audit Record",
+      "description": "Audit verdict recorded by Jev (TypeSafe AI) for executive outputs.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the audit owner.",
+          "maxLength": 128
+        },
+        "task": {
+          "type": "string",
+          "description": "Original task prompt evaluated by Jev.",
+          "maxLength": 16000
+        },
+        "workerModel": {
+          "type": "string",
+          "description": "Worker model that produced the audited output.",
+          "maxLength": 120
+        },
+        "output": {
+          "type": "string",
+          "description": "Worker output evaluated by Jev.",
+          "maxLength": 32000
+        },
+        "verdict": {
+          "type": "string",
+          "description": "Parsed verdict status (PASS, FAIL, or UNKNOWN).",
+          "pattern": "^(PASS|FAIL|UNKNOWN)$"
+        },
+        "score": {
+          "type": "number",
+          "description": "Numeric score out of 10 if reported by Jev."
+        },
+        "notes": {
+          "type": "string",
+          "description": "Full audit report returned by Jev.",
+          "maxLength": 16000
+        },
+        "attempt": {
+          "type": "integer",
+          "description": "Revision attempt number."
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "ISO-8601 UTC timestamp.",
+          "maxLength": 64
+        }
+      },
+      "required": ["ownerId", "task", "output", "verdict", "notes", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/vault/{ownerId}": {
+      "schema": "VaultRecord",
+      "description": "Server-managed encrypted vault document for the authorized single user."
+    },
+    "/chat_sessions/{sessionId}": {
+      "schema": "ChatSession",
+      "description": "Persistent multi-turn executive chat sessions owned by the single user."
+    },
+    "/skills/{skillId}": {
+      "schema": "Skill",
+      "description": "Reusable specialist agent skills and SOPs owned by the single user."
+    },
+    "/secret_logs/{logId}": {
+      "schema": "SecretLog",
+      "description": "Encrypted Secret Room executive entries owned by the single user."
+    },
+    "/audit_logs/{auditId}": {
+      "schema": "AuditLog",
+      "description": "Jev (TypeSafe AI) audit trail records owned by the single user."
+    }
+  }
+}

@@ -1,0 +1,59 @@
+rules_version = '2';
+
+// Assumed Data Model (all collections are server-managed via Firebase Admin SDK in hq/storage.py
+// after verifying Google Sign-In ID tokens for the single authorized owner):
+// - /vault/{ownerId}: { ownerId: string (<=128, immutable), encryptedPayload: string (<=65536), updatedAt: string (<=64) }
+// - /chat_sessions/{sessionId}: { ownerId: string (<=128, immutable), title: string (<=200), workerModel: string (<=120), skillId: string (<=128), messages: list (<=100), createdAt: string (<=64, immutable), updatedAt: string (<=64) }
+// - /skills/{skillId}: { ownerId: string (<=128, immutable), slug: string (<=80, ^[a-z0-9][a-z0-9_-]{0,79}$), name: string (<=120), description: string (<=400), prompt: string (<=32000), defaultModel: string (<=120), createdAt: string (<=64, immutable), updatedAt: string (<=64) }
+// - /secret_logs/{logId}: { ownerId: string (<=128, immutable), title: string (<=200), encryptedBody: string (<=65536), createdAt: string (<=64, immutable), updatedAt: string (<=64) }
+// - /audit_logs/{auditId}: { ownerId: string (<=128, immutable), task: string (<=16000), workerModel: string (<=120), output: string (<=32000), verdict: string (PASS|FAIL|UNKNOWN), score: number (optional, 0..10), notes: string (<=16000), attempt: int (1..10), createdAt: string (<=64, immutable) }
+//
+// Access Matrix:
+// - All 5 collections (/vault, /chat_sessions, /skills, /secret_logs, /audit_logs):
+//   Client SDK reads and writes are strictly denied (server-only via Firebase Admin SDK in Python backend
+//   after verify_id_token + verified single-owner email match mr.sohail577@gmail.com).
+//   No browser client directly reads or mutates Firestore.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isAuthorizedOwner() {
+      return isAuthenticated()
+        && request.auth.token.email == 'mr.sohail577@gmail.com'
+        && request.auth.token.email_verified == true;
+    }
+
+    // Encrypted API key vault: strictly server-only via Admin SDK.
+    match /vault/{ownerId} {
+      allow read, write: if false;
+    }
+
+    // Persistent executive chat sessions: strictly server-only via Admin SDK.
+    match /chat_sessions/{sessionId} {
+      allow read, write: if false;
+    }
+
+    // Specialist skill SOP library: strictly server-only via Admin SDK.
+    match /skills/{skillId} {
+      allow read, write: if false;
+    }
+
+    // Encrypted Secret Room logs: strictly server-only via Admin SDK.
+    match /secret_logs/{logId} {
+      allow read, write: if false;
+    }
+
+    // Jev audit trail logs: strictly server-only via Admin SDK.
+    match /audit_logs/{auditId} {
+      allow read, write: if false;
+    }
+
+    // Explicit catch-all default deny for any other path.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

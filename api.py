@@ -1,0 +1,975 @@
+"""FastAPI backend bridge for Botfather Mafia HQ — strict single-user auth + SPA hosting."""
+
+from __future__ import annotations
+
+import asyncio
+import threading
+import time
+from dataclasses import asdict
+from pathlib import Path
+from typing import Any
+
+import httpx
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from hq.agent import PendingApproval, execute_order, resume_pending_approval
+from hq.auth import AuthUser, verify_single_user_token
+from hq.config import (
+    APP_ROOT,
+    DEFAULT_SYSTEM_PROMPT,
+    JEV_PROVIDER_NAME,
+    STANDARD_KEY_MAP,
+    get_all_models,
+    load_firebase_config,
+    mask_secret,
+    validate_http_url,
+)
+from hq.crypto import VaultCryptoError
+from hq.jev import run_jev_audit
+from hq.llm import is_model_configured, select_auto_route_model, test_provider_connection
+from hq.storage import HQStore
+
+WEB_DIST = APP_ROOT / "web" / "dist"
+STATIC_DIR = APP_ROOT / "static"
+
+app = FastAPI(title="Botfather Mafia API", docs_url=None, redoc_url=None)
+
+_LIVE_LOCK = threading.Lock()
+_LIVE_AGENTS: dict[str, dict[str, dict[str, Any]]] = {}
+_LIVE_CONTROLS: dict[str, dict[str, dict[str, Any]]] = {}
+
+
+def _ensure_owner_agents(owner_id: str) -> dict[str, dict[str, Any]]:
+    roster = _LIVE_AGENTS.get(owner_id)
+    if roster is None:
+        now = time.strftime("%H:%M:%S")
+        roster = {
+            "orchestrator": {
+                "id": "orchestrator",
+                "name": "Orchestrator",
+                "role": "Primary Router & Director",
+                "phase": "ready",
+                "progress": 100,
+                "summary": "Standing by for your next command or voice prompt.",
+                "model": "Auto-Route",
+                "paused": False,
+                "updatedAt": now,
+            },
+            "worker": {
+                "id": "worker",
+                "name": "Specialist Agent",
+                "role": "Deep Reasoning & Tools",
+                "phase": "idle",
+                "progress": 0,
+                "summary": "Ready to research, draft, run code, or inspect files.",
+                "model": "Auto-Route",
+                "paused": False,
+                "updatedAt": now,
+            },
+            "jev": {
+                "id": "jev",
+                "name": "Jev Judge",
+                "role": "4-Axis Quality Reviewer",
+                "phase": "idle",
+                "progress": 0,
+                "summary": "Standing by to audit deliverables on Accuracy, Completeness, Clarity & Safety.",
+                "model": JEV_PROVIDER_NAME,
+                "paused": False,
+                "updatedAt": now,
+            },
+        }
+        _LIVE_AGENTS[owner_id] = roster
+    return roster
+
+
+def _set_agent_state(
+    owner_id: str,
+    agent_id: str,
+    *,
+    phase: str,
+    progress: int,
+    summary: str,
+    model: str | None = None,
+) -> None:
+    with _LIVE_LOCK:
+        roster = _ensure_owner_agents(owner_id)
+        entry = roster.get(agent_id)
+        if entry is None:
+            entry = {
+                "id": agent_id,
+                "name": agent_id.replace("_", " ").title(),
+                "role": "Active Agent",
+                "paused": False,
+            }
+            roster[agent_id] = entry
+        entry["phase"] = phase
+        entry["progress"] = max(0, min(100, int(progress)))
+        entry["summary"] = summary
+        if model:
+            entry["model"] = model
+        entry["updatedAt"] = time.strftime("%H:%M:%S")
+
+
+def _pop_control(owner_id: str, agent_id: str = "worker") -> tuple[bool, str]:
+    with _LIVE_LOCK:
+        owner_ctrl = _LIVE_CONTROLS.get(owner_id, {})
+        ctrl = owner_ctrl.get(agent_id, {})
+        paused = bool(ctrl.get("paused", False))
+        note = str(ctrl.pop("steerNote", "") or "")
+        return paused, note
+
+
+def _build_live_summary(owner_id: str) -> dict[str, Any]:
+    with _LIVE_LOCK:
+        roster = _ensure_owner_agents(owner_id)
+        agents = [dict(v) for v in roster.values()]
+    active_count = sum(
+        1 for a in agents if a["phase"] in ("thinking", "running", "auditing", "revising", "awaiting_approval")
+    )
+    lines = [
+        f"- **{a['name']}** ({a['phase'].replace('_', ' ').title()}, {a['progress']}%): {a['summary']}"
+        for a in agents
+    ]
+    return {
+        "activeCount": active_count,
+        "agents": agents,
+        "summaryMarkdown": "\n".join(lines),
+    }
+
+
+# ---------- Security Headers & Auth Dependency ----------
+
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next):
+    resp = await call_next(request)
+    resp.headers["Cross-Origin-Opener-Policy"] = "same-origin-allow-popups"
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    return resp
+
+
+def get_current_user(authorization: str | None = Header(default=None)) -> AuthUser:
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Missing bearer authentication token.")
+    token = authorization[7:].strip()
+    outcome = verify_single_user_token(token)
+    if not outcome.authenticated or outcome.user is None:
+        status = 403 if outcome.denied else 401
+        raise HTTPException(status_code=status, detail=outcome.error or "Authentication failed.")
+    return outcome.user
+
+
+def _get_store(user: AuthUser) -> HQStore:
+    try:
+        return HQStore(user.uid)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Storage initialization failed: {exc}") from exc
+
+
+def _provider_status_list(vault: dict[str, Any]) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for name, env_k in STANDARD_KEY_MAP.items():
+        key = vault.get(env_k, "")
+        rows.append(
+            {
+                "name": name,
+                "kind": "standard",
+                "envKey": env_k,
+                "model": "Standard",
+                "baseUrl": "",
+                "maskedKey": mask_secret(key),
+                "online": bool(key.strip()),
+            }
+        )
+    for cname, cfg in vault.get("CUSTOM_APIS", {}).items():
+        key = cfg.get("api_key", "")
+        rows.append(
+            {
+                "name": cname,
+                "kind": "custom",
+                "envKey": "",
+                "model": cfg.get("model", ""),
+                "baseUrl": cfg.get("base_url", ""),
+                "maskedKey": mask_secret(key),
+                "online": bool(key.strip()),
+                "protected": cname == JEV_PROVIDER_NAME,
+            }
+        )
+    return rows
+
+
+# ---------- Request Models ----------
+
+class CreateSessionBody(BaseModel):
+    title: str = "New Session"
+    workerModel: str = "Auto-Route"
+    skillId: str = ""
+
+
+class ChatExecuteBody(BaseModel):
+    sessionId: str
+    prompt: str = Field(..., min_length=1, max_length=24000)
+    workerChoice: str = "Auto-Route"
+    skillId: str = ""
+    agentMode: bool = True
+    allowedTools: list[str] = Field(default_factory=list)
+    maxSteps: int = Field(default=6, ge=1, le=10)
+    requireApproval: bool = True
+    autoJev: bool = True
+    autoRevise: bool = True
+    maxRevisions: int = Field(default=2, ge=1, le=3)
+
+
+class ApprovalActionBody(BaseModel):
+    approvalId: str
+    sessionId: str
+    approved: bool
+    workerChoice: str = "Auto-Route"
+    skillId: str = ""
+    requireApproval: bool = True
+
+
+class ManualJevBody(BaseModel):
+    task: str = Field(..., min_length=1, max_length=16000)
+    output: str = Field(..., min_length=1, max_length=32000)
+
+
+class SkillBody(BaseModel):
+    name: str = Field(..., min_length=1, max_length=120)
+    description: str = Field(default="", max_length=400)
+    prompt: str = Field(..., min_length=1, max_length=32000)
+    defaultModel: str = "Auto-Route"
+
+
+class SecretLogBody(BaseModel):
+    title: str = Field(..., min_length=1, max_length=200)
+    body: str = Field(..., min_length=1, max_length=30000)
+
+
+class StandardKeyBody(BaseModel):
+    provider: str
+    apiKey: str = ""
+
+
+class CustomApiBody(BaseModel):
+    originalName: str = ""
+    name: str = Field(..., min_length=1, max_length=100)
+    baseUrl: str
+    model: str = Field(..., min_length=1, max_length=120)
+    apiKey: str = ""
+
+
+class TestProviderBody(BaseModel):
+    provider: str
+    isCustom: bool = False
+
+
+class AgentControlBody(BaseModel):
+    action: str = Field(..., pattern="^(pause|resume|steer)$")
+    note: str = Field(default="", max_length=2000)
+
+
+# ---------- Public Config & Auth Proxy ----------
+
+@app.get("/api/health")
+def health() -> dict[str, str]:
+    return {"status": "ok"}
+
+
+@app.get("/api/firebase-config")
+def firebase_config() -> JSONResponse:
+    cfg = load_firebase_config()
+    if not cfg:
+        raise HTTPException(status_code=503, detail="Firebase client configuration missing.")
+    return JSONResponse(cfg)
+
+
+@app.api_route("/__/auth/{path:path}", methods=["GET", "POST"])
+async def firebase_auth_proxy(path: str, request: Request) -> Response:
+    cfg = load_firebase_config() or {}
+    auth_domain = cfg.get("authDomain") or "botfather-mafia-hq-2026.firebaseapp.com"
+    qs = f"?{request.url.query}" if request.url.query else ""
+    target = f"https://{auth_domain}/__/auth/{path}{qs}"
+    body = await request.body()
+    headers = {
+        k: v
+        for k, v in request.headers.items()
+        if k.lower() not in ("host", "content-length", "connection")
+    }
+    async with httpx.AsyncClient(timeout=20.0, follow_redirects=False) as client:
+        upstream = await client.request(request.method, target, content=body, headers=headers)
+    out_headers = {
+        k: v
+        for k, v in upstream.headers.items()
+        if k.lower() not in ("content-encoding", "transfer-encoding", "connection")
+    }
+    return Response(content=upstream.content, status_code=upstream.status_code, headers=out_headers)
+
+
+# ---------- Bootstrap & Live Agents ----------
+
+@app.get("/api/agents/live")
+async def get_live_agents(user: AuthUser = Depends(get_current_user)) -> dict[str, Any]:
+    return _build_live_summary(user.uid)
+
+
+@app.post("/api/agents/{agent_id}/control")
+async def control_live_agent(
+    agent_id: str, body: AgentControlBody, user: AuthUser = Depends(get_current_user)
+) -> dict[str, Any]:
+    with _LIVE_LOCK:
+        roster = _ensure_owner_agents(user.uid)
+        target = roster.get(agent_id)
+        if target is None:
+            raise HTTPException(status_code=404, detail=f"Unknown agent: {agent_id}")
+        owner_ctrl = _LIVE_CONTROLS.setdefault(user.uid, {})
+        ctrl = owner_ctrl.setdefault(agent_id, {})
+        if body.action == "pause":
+            ctrl["paused"] = True
+            target["paused"] = True
+            target["phase"] = "paused"
+            target["summary"] = "Paused by owner. Click Resume when ready."
+        elif body.action == "resume":
+            ctrl["paused"] = False
+            target["paused"] = False
+            if target["phase"] == "paused":
+                target["phase"] = "ready"
+            target["summary"] = "Resumed and standing by for active work."
+        elif body.action == "steer":
+            note = body.note.strip()
+            if not note:
+                raise HTTPException(status_code=400, detail="Steering note cannot be empty.")
+            ctrl["steerNote"] = note
+            ctrl["paused"] = False
+            target["paused"] = False
+            target["summary"] = f"Steered by owner: {note[:140]}"
+        target["updatedAt"] = time.strftime("%H:%M:%S")
+    return _build_live_summary(user.uid)
+
+
+@app.get("/api/bootstrap")
+async def bootstrap(user: AuthUser = Depends(get_current_user)) -> dict[str, Any]:
+    def _load():
+        store = _get_store(user)
+        vault = store.load_vault()
+        sessions = store.list_chat_sessions(limit=50)
+        if not sessions:
+            sessions = [store.create_chat_session()]
+        skills = store.list_skills()
+        audits = store.list_audit_logs(limit=40)
+        secrets = store.list_secret_logs()
+        clone_stats = store.get_clone_readiness()
+        return {
+            "user": {"uid": user.uid, "email": user.email, "name": user.name, "picture": user.picture},
+            "models": ["Auto-Route"] + get_all_models(vault),
+            "providers": _provider_status_list(vault),
+            "jevOnline": is_model_configured(f"Custom: {JEV_PROVIDER_NAME}", vault),
+            "jevProviderName": JEV_PROVIDER_NAME,
+            "sessions": sessions,
+            "skills": skills,
+            "audits": audits,
+            "secrets": secrets,
+            "cloneStats": clone_stats,
+            "liveAgents": _build_live_summary(user.uid),
+        }
+
+    try:
+        return await asyncio.to_thread(_load)
+    except VaultCryptoError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+# ---------- Sessions & Chat ----------
+
+@app.post("/api/sessions")
+async def create_session(body: CreateSessionBody, user: AuthUser = Depends(get_current_user)) -> dict[str, Any]:
+    return await asyncio.to_thread(
+        lambda: _get_store(user).create_chat_session(
+            title=body.title, worker_model=body.workerModel, skill_id=body.skillId
+        )
+    )
+
+
+@app.delete("/api/sessions/{session_id}")
+async def delete_session(session_id: str, user: AuthUser = Depends(get_current_user)) -> dict[str, bool]:
+    await asyncio.to_thread(lambda: _get_store(user).delete_chat_session(session_id))
+    return {"deleted": True}
+
+
+def _save_outcome_turn(
+    *,
+    store: HQStore,
+    session: dict[str, Any],
+    outcome: Any,
+    user_order: str,
+    worker_choice: str,
+    skill_id: str,
+) -> dict[str, Any]:
+    meta_parts = [f"Worker: {outcome.model}"]
+    if outcome.trace:
+        meta_parts.append(f"Tools: {len(outcome.trace)} step(s)")
+    if outcome.jev_audits:
+        last_a = outcome.jev_audits[-1]
+        score = last_a.get("score")
+        score_txt = f" ({score:g}/10)" if isinstance(score, (int, float)) else ""
+        meta_parts.append(f"Jev: {last_a.get('verdict', 'UNKNOWN')}{score_txt}")
+
+    assistant_msg = {
+        "role": "assistant",
+        "content": outcome.content,
+        "meta": " · ".join(meta_parts),
+        "model": outcome.model,
+        "reasoning": outcome.reasoning,
+        "trace": outcome.trace,
+        "jev_audits": outcome.jev_audits,
+    }
+    messages = list(session.get("messages") or [])
+    messages.append(assistant_msg)
+
+    title = session.get("title") or "Executive Session"
+    if title in ("New Session", "New Executive Session") and user_order.strip():
+        title = user_order.strip().splitlines()[0][:60]
+
+    updated_session = store.save_chat_session(
+        session["id"],
+        title=title,
+        worker_model=worker_choice,
+        skill_id=skill_id,
+        messages=messages,
+        created_at=session.get("createdAt"),
+    )
+
+    saved_audits = []
+    for item in outcome.jev_audits:
+        if item.get("ok"):
+            saved_audits.append(
+                store.add_audit_log(
+                    task=user_order,
+                    worker_model=outcome.model,
+                    output=outcome.content,
+                    verdict=str(item.get("verdict", "UNKNOWN")),
+                    score=item.get("score"),
+                    grade=str(item.get("grade", "—")),
+                    rubric=item.get("rubric") if isinstance(item.get("rubric"), dict) else None,
+                    notes=str(item.get("report", "")),
+                    attempt=int(item.get("attempt", 1)),
+                )
+            )
+
+    return {
+        "status": "completed",
+        "session": updated_session,
+        "auditsAdded": saved_audits,
+        "cloneStats": store.get_clone_readiness(),
+    }
+
+
+@app.post("/api/chat/execute")
+async def chat_execute(body: ChatExecuteBody, user: AuthUser = Depends(get_current_user)) -> dict[str, Any]:
+    def _run():
+        store = _get_store(user)
+        vault = store.load_vault()
+        sessions = store.list_chat_sessions(limit=50)
+        session = next((s for s in sessions if s["id"] == body.sessionId), None)
+        if session is None:
+            raise HTTPException(status_code=404, detail="Chat session not found.")
+
+        skills = {s["id"]: s for s in store.list_skills()}
+        base_system_prompt = skills[body.skillId]["prompt"] if body.skillId in skills else DEFAULT_SYSTEM_PROMPT
+
+        messages = list(session.get("messages") or [])
+        messages.append({"role": "user", "content": body.prompt})
+        title = session.get("title") or "New Session"
+        if title in ("New Session", "New Executive Session"):
+            title = body.prompt.strip().splitlines()[0][:60]
+
+        session = store.save_chat_session(
+            session["id"],
+            title=title,
+            worker_model=body.workerChoice,
+            skill_id=body.skillId,
+            messages=messages,
+            created_at=session.get("createdAt"),
+        )
+
+        # Fast-path instant live agent report when user types /status
+        if body.prompt.strip().lower() in ("/status", "status", "agent status"):
+            live = _build_live_summary(user.uid)
+            assistant_msg = {
+                "role": "assistant",
+                "content": f"**Live Agent Overview** ({live['activeCount']} running right now)\n\n{live['summaryMarkdown']}",
+                "meta": "Orchestrator · Live Telemetry",
+                "model": "Orchestrator",
+            }
+            messages.append(assistant_msg)
+            updated_session = store.save_chat_session(
+                session["id"],
+                title=title,
+                worker_model=body.workerChoice,
+                skill_id=body.skillId,
+                messages=messages,
+                created_at=session.get("createdAt"),
+            )
+            return {
+                "status": "completed",
+                "session": updated_session,
+                "auditsAdded": [],
+                "cloneStats": store.get_clone_readiness(),
+                "liveAgents": live,
+            }
+
+        chosen_model = (
+            select_auto_route_model(body.prompt, vault)
+            if body.workerChoice == "Auto-Route"
+            else body.workerChoice
+        )
+
+        live_snapshot = _build_live_summary(user.uid)
+        live_context = (
+            "\n\n[LIVE AGENT TELEMETRY]\n"
+            f"{live_snapshot['summaryMarkdown']}\n"
+            "If the user asks what the agents are doing or requests a status summary, use this live state directly."
+        )
+
+        _set_agent_state(
+            user.uid,
+            "orchestrator",
+            phase="running",
+            progress=35,
+            summary=f"Coordinating order via {chosen_model}: {body.prompt.strip()[:90]}",
+            model=chosen_model,
+        )
+        _set_agent_state(
+            user.uid,
+            "worker",
+            phase="thinking",
+            progress=20,
+            summary=f"Analyzing task: {body.prompt.strip()[:90]}",
+            model=chosen_model,
+        )
+
+        def _on_status(agent_key: str, phase: str, progress: int, summary: str) -> None:
+            target_id = "worker" if agent_key == "tools" else agent_key
+            _set_agent_state(
+                user.uid,
+                target_id,
+                phase=phase,
+                progress=progress,
+                summary=summary,
+                model=JEV_PROVIDER_NAME if target_id == "jev" else chosen_model,
+            )
+
+        try:
+            outcome = execute_order(
+                owner_id=user.uid,
+                model_label=chosen_model,
+                base_system_prompt=base_system_prompt + live_context,
+                user_order=body.prompt,
+                history=messages[:-1],
+                vault=vault,
+                allowed_tools=set(body.allowedTools) if body.agentMode else set(),
+                max_steps=body.maxSteps,
+                require_approval=body.requireApproval,
+                auto_jev=body.autoJev,
+                auto_revise=body.autoRevise,
+                max_revisions=body.maxRevisions,
+                on_status=_on_status,
+                check_control=lambda: _pop_control(user.uid, "worker"),
+            )
+        except Exception:
+            _set_agent_state(user.uid, "orchestrator", phase="ready", progress=100, summary="Ready for next order.")
+            _set_agent_state(user.uid, "worker", phase="idle", progress=0, summary="Stopped after execution error.")
+            raise
+
+        if outcome.pending_approval is not None:
+            approval_id = store.save_pending_approval(asdict(outcome.pending_approval))
+            _set_agent_state(
+                user.uid,
+                "orchestrator",
+                phase="awaiting_approval",
+                progress=70,
+                summary=f"Paused for your approval on `{outcome.pending_approval.tool}`.",
+                model=chosen_model,
+            )
+            return {
+                "status": "approval_required",
+                "session": session,
+                "pendingApproval": {
+                    "approvalId": approval_id,
+                    "tool": outcome.pending_approval.tool,
+                    "args": outcome.pending_approval.args,
+                    "step": outcome.pending_approval.step,
+                    "model": outcome.pending_approval.model_label,
+                },
+                "liveAgents": _build_live_summary(user.uid),
+            }
+
+        if not outcome.ok:
+            _set_agent_state(user.uid, "orchestrator", phase="ready", progress=100, summary="Ready for next order.")
+            _set_agent_state(
+                user.uid,
+                "worker",
+                phase="idle",
+                progress=0,
+                summary=f"Last run failed: {(outcome.error or '')[:90]}",
+                model=chosen_model,
+            )
+            raise HTTPException(status_code=400, detail=outcome.error or "Worker execution failed.")
+
+        _set_agent_state(
+            user.uid,
+            "orchestrator",
+            phase="ready",
+            progress=100,
+            summary=f"Completed order via {outcome.model}. Ready for your next prompt.",
+            model=outcome.model,
+        )
+        _set_agent_state(
+            user.uid,
+            "worker",
+            phase="completed",
+            progress=100,
+            summary=f"Finished with {len(outcome.trace)} tool step(s).",
+            model=outcome.model,
+        )
+        if outcome.jev_audits:
+            last_a = outcome.jev_audits[-1]
+            _set_agent_state(
+                user.uid,
+                "jev",
+                phase="completed",
+                progress=100,
+                summary=f"Last verdict: {last_a.get('verdict', 'UNKNOWN')} ({last_a.get('score', '—')}/10).",
+                model=JEV_PROVIDER_NAME,
+            )
+
+        res = _save_outcome_turn(
+            store=store,
+            session=session,
+            outcome=outcome,
+            user_order=body.prompt,
+            worker_choice=body.workerChoice,
+            skill_id=body.skillId,
+        )
+        res["liveAgents"] = _build_live_summary(user.uid)
+        return res
+
+    return await asyncio.to_thread(_run)
+
+
+@app.post("/api/chat/approve")
+async def chat_approve(body: ApprovalActionBody, user: AuthUser = Depends(get_current_user)) -> dict[str, Any]:
+    def _run():
+        store = _get_store(user)
+        vault = store.load_vault()
+        payload = store.consume_pending_approval(
+            body.approvalId, "approved" if body.approved else "rejected"
+        )
+        if not payload:
+            raise HTTPException(status_code=404, detail="Pending approval not found or already processed.")
+
+        sessions = store.list_chat_sessions(limit=50)
+        session = next((s for s in sessions if s["id"] == body.sessionId), None)
+        if session is None:
+            raise HTTPException(status_code=404, detail="Chat session not found.")
+
+        skills = {s["id"]: s for s in store.list_skills()}
+        base_system_prompt = skills[body.skillId]["prompt"] if body.skillId in skills else DEFAULT_SYSTEM_PROMPT
+
+        pending = PendingApproval(**payload)
+
+        def _on_status(agent_key: str, phase: str, progress: int, summary: str) -> None:
+            target_id = "worker" if agent_key == "tools" else agent_key
+            _set_agent_state(
+                user.uid,
+                target_id,
+                phase=phase,
+                progress=progress,
+                summary=summary,
+                model=JEV_PROVIDER_NAME if target_id == "jev" else pending.model_label,
+            )
+
+        outcome = resume_pending_approval(
+            owner_id=user.uid,
+            pending=pending,
+            approved=body.approved,
+            vault=vault,
+            base_system_prompt=base_system_prompt,
+            require_approval=body.requireApproval,
+            on_status=_on_status,
+            check_control=lambda: _pop_control(user.uid, "worker"),
+        )
+
+        if outcome.pending_approval is not None:
+            next_id = store.save_pending_approval(asdict(outcome.pending_approval))
+            return {
+                "status": "approval_required",
+                "session": session,
+                "pendingApproval": {
+                    "approvalId": next_id,
+                    "tool": outcome.pending_approval.tool,
+                    "args": outcome.pending_approval.args,
+                    "step": outcome.pending_approval.step,
+                    "model": outcome.pending_approval.model_label,
+                },
+                "liveAgents": _build_live_summary(user.uid),
+            }
+
+        if not outcome.ok:
+            raise HTTPException(status_code=400, detail=outcome.error or "Worker execution failed.")
+
+        _set_agent_state(
+            user.uid,
+            "orchestrator",
+            phase="ready",
+            progress=100,
+            summary=f"Completed resumed order via {outcome.model}.",
+            model=outcome.model,
+        )
+        _set_agent_state(
+            user.uid,
+            "worker",
+            phase="completed",
+            progress=100,
+            summary=f"Finished with {len(outcome.trace)} tool step(s).",
+            model=outcome.model,
+        )
+
+        res = _save_outcome_turn(
+            store=store,
+            session=session,
+            outcome=outcome,
+            user_order=pending.user_order,
+            worker_choice=body.workerChoice,
+            skill_id=body.skillId,
+        )
+        res["liveAgents"] = _build_live_summary(user.uid)
+        return res
+
+    return await asyncio.to_thread(_run)
+
+
+# ---------- Jev Supreme Judge ----------
+
+@app.post("/api/jev/audit")
+async def jev_manual_audit(body: ManualJevBody, user: AuthUser = Depends(get_current_user)) -> dict[str, Any]:
+    def _run():
+        store = _get_store(user)
+        vault = store.load_vault()
+        res = run_jev_audit(body.task.strip(), body.output.strip(), vault)
+        if not res.ok:
+            raise HTTPException(status_code=400, detail=res.error)
+        saved = store.add_audit_log(
+            task=body.task.strip(),
+            worker_model="Manual Audit",
+            output=body.output.strip(),
+            verdict=res.verdict,
+            score=res.score,
+            grade=res.grade,
+            rubric=res.rubric,
+            notes=res.report,
+            attempt=1,
+        )
+        return {"audit": saved, "cloneStats": store.get_clone_readiness()}
+
+    return await asyncio.to_thread(_run)
+
+
+@app.delete("/api/audits/{audit_id}")
+async def delete_audit(audit_id: str, user: AuthUser = Depends(get_current_user)) -> dict[str, bool]:
+    await asyncio.to_thread(lambda: _get_store(user).delete_audit_log(audit_id))
+    return {"deleted": True}
+
+
+# ---------- Skills / Library ----------
+
+@app.post("/api/skills")
+async def create_skill(body: SkillBody, user: AuthUser = Depends(get_current_user)) -> dict[str, Any]:
+    return await asyncio.to_thread(
+        lambda: _get_store(user).save_skill(
+            name=body.name,
+            description=body.description,
+            prompt=body.prompt,
+            default_model=body.defaultModel,
+        )
+    )
+
+
+@app.put("/api/skills/{skill_id}")
+async def update_skill(skill_id: str, body: SkillBody, user: AuthUser = Depends(get_current_user)) -> dict[str, Any]:
+    return await asyncio.to_thread(
+        lambda: _get_store(user).save_skill(
+            name=body.name,
+            description=body.description,
+            prompt=body.prompt,
+            default_model=body.defaultModel,
+            skill_id=skill_id,
+        )
+    )
+
+
+@app.delete("/api/skills/{skill_id}")
+async def delete_skill(skill_id: str, user: AuthUser = Depends(get_current_user)) -> dict[str, bool]:
+    await asyncio.to_thread(lambda: _get_store(user).delete_skill(skill_id))
+    return {"deleted": True}
+
+
+@app.post("/api/skills/seed")
+async def seed_skills(user: AuthUser = Depends(get_current_user)) -> dict[str, Any]:
+    def _run():
+        store = _get_store(user)
+        added = store.seed_starter_skills()
+        return {"added": added, "skills": store.list_skills()}
+
+    return await asyncio.to_thread(_run)
+
+
+# ---------- Secret Room (Encrypted) ----------
+
+@app.post("/api/secrets")
+async def create_secret(body: SecretLogBody, user: AuthUser = Depends(get_current_user)) -> dict[str, Any]:
+    return await asyncio.to_thread(
+        lambda: _get_store(user).save_secret_log(title=body.title, body=body.body)
+    )
+
+
+@app.put("/api/secrets/{log_id}")
+async def update_secret(log_id: str, body: SecretLogBody, user: AuthUser = Depends(get_current_user)) -> dict[str, Any]:
+    return await asyncio.to_thread(
+        lambda: _get_store(user).save_secret_log(title=body.title, body=body.body, log_id=log_id)
+    )
+
+
+@app.delete("/api/secrets/{log_id}")
+async def delete_secret(log_id: str, user: AuthUser = Depends(get_current_user)) -> dict[str, bool]:
+    await asyncio.to_thread(lambda: _get_store(user).delete_secret_log(log_id))
+    return {"deleted": True}
+
+
+# ---------- Master Vault (Encrypted) ----------
+
+@app.put("/api/vault/standard")
+async def save_standard_key(body: StandardKeyBody, user: AuthUser = Depends(get_current_user)) -> dict[str, Any]:
+    if body.provider not in STANDARD_KEY_MAP:
+        raise HTTPException(status_code=400, detail=f"Unknown provider: {body.provider}")
+
+    def _run():
+        store = _get_store(user)
+        vault = store.load_vault()
+        vault[STANDARD_KEY_MAP[body.provider]] = body.apiKey.strip()
+        saved = store.save_vault(vault)
+        return {
+            "providers": _provider_status_list(saved),
+            "models": ["Auto-Route"] + get_all_models(saved),
+            "jevOnline": is_model_configured(f"Custom: {JEV_PROVIDER_NAME}", saved),
+        }
+
+    return await asyncio.to_thread(_run)
+
+
+@app.put("/api/vault/custom")
+async def save_custom_api(body: CustomApiBody, user: AuthUser = Depends(get_current_user)) -> dict[str, Any]:
+    ok_url, url_msg = validate_http_url(body.baseUrl)
+    if not ok_url:
+        raise HTTPException(status_code=400, detail=url_msg)
+
+    def _run():
+        store = _get_store(user)
+        vault = store.load_vault()
+        customs = vault.get("CUSTOM_APIS", {})
+        is_jev = body.originalName == JEV_PROVIDER_NAME or body.name.strip() == JEV_PROVIDER_NAME
+        final_name = JEV_PROVIDER_NAME if is_jev else body.name.strip()
+        existing = customs.get(body.originalName or final_name, {})
+        final_key = body.apiKey.strip() or existing.get("api_key", "")
+        if not final_key:
+            raise HTTPException(status_code=400, detail="API key is required.")
+        if body.originalName and body.originalName != final_name and body.originalName != JEV_PROVIDER_NAME:
+            customs.pop(body.originalName, None)
+        customs[final_name] = {
+            "base_url": url_msg,
+            "model": body.model.strip(),
+            "api_key": final_key,
+        }
+        vault["CUSTOM_APIS"] = customs
+        saved = store.save_vault(vault)
+        return {
+            "providers": _provider_status_list(saved),
+            "models": ["Auto-Route"] + get_all_models(saved),
+            "jevOnline": is_model_configured(f"Custom: {JEV_PROVIDER_NAME}", saved),
+        }
+
+    return await asyncio.to_thread(_run)
+
+
+@app.delete("/api/vault/custom/{name}")
+async def delete_custom_api(name: str, user: AuthUser = Depends(get_current_user)) -> dict[str, Any]:
+    if name == JEV_PROVIDER_NAME:
+        raise HTTPException(status_code=400, detail=f"{JEV_PROVIDER_NAME} cannot be deleted.")
+
+    def _run():
+        store = _get_store(user)
+        vault = store.load_vault()
+        vault.get("CUSTOM_APIS", {}).pop(name, None)
+        saved = store.save_vault(vault)
+        return {
+            "providers": _provider_status_list(saved),
+            "models": ["Auto-Route"] + get_all_models(saved),
+            "jevOnline": is_model_configured(f"Custom: {JEV_PROVIDER_NAME}", saved),
+        }
+
+    return await asyncio.to_thread(_run)
+
+
+@app.post("/api/vault/test")
+async def test_provider(body: TestProviderBody, user: AuthUser = Depends(get_current_user)) -> dict[str, Any]:
+    def _run():
+        store = _get_store(user)
+        vault = store.load_vault()
+        ok, detail = test_provider_connection(body.provider, vault, is_custom=body.isCustom)
+        return {"ok": ok, "detail": detail}
+
+    return await asyncio.to_thread(_run)
+
+
+# ---------- Personal Clone Dataset Export ----------
+
+@app.get("/api/clone/export")
+async def export_clone_dataset(user: AuthUser = Depends(get_current_user)) -> PlainTextResponse:
+    content = await asyncio.to_thread(lambda: _get_store(user).export_clone_jsonl())
+    return PlainTextResponse(
+        content=content,
+        media_type="application/x-ndjson",
+        headers={"Content-Disposition": 'attachment; filename="botfather_clone_training.jsonl"'},
+    )
+
+
+# ---------- Static Assets & SPA Fallback ----------
+
+if STATIC_DIR.exists():
+    app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+if (WEB_DIST / "assets").exists():
+    app.mount("/assets", StaticFiles(directory=str(WEB_DIST / "assets")), name="web_assets")
+
+
+@app.get("/manifest.json")
+def pwa_manifest():
+    path = STATIC_DIR / "manifest.json"
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="manifest.json missing")
+    return FileResponse(path, media_type="application/manifest+json")
+
+
+@app.get("/{full_path:path}")
+def spa_fallback(full_path: str):
+    if full_path.startswith("api/"):
+        raise HTTPException(status_code=404, detail="API endpoint not found.")
+    index_file = WEB_DIST / "index.html"
+    if index_file.exists():
+        return FileResponse(index_file)
+    return JSONResponse(
+        {"status": "Frontend bundle not built yet. Run `cd web && npm install && npm run build`."},
+        status_code=503,
+    )

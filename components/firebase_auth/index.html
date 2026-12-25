@@ -1,0 +1,351 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Botfather Mafia HQ Sign-In</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 8px 4px;
+      background: transparent;
+      color: #ECEEF2;
+      font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+    .gate {
+      background: linear-gradient(180deg, #16181F 0%, #111318 100%);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      border-radius: 16px;
+      padding: 36px 32px 30px 32px;
+      max-width: 440px;
+      margin: 0 auto;
+      text-align: center;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+    }
+    .compact {
+      padding: 2px 0;
+      max-width: 100%;
+      background: transparent;
+      border: none;
+    }
+    .emblem {
+      width: 52px;
+      height: 52px;
+      margin: 0 auto 18px auto;
+      border-radius: 12px;
+      background: linear-gradient(145deg, #1D2029 0%, #13151B 100%);
+      border: 1px solid rgba(200, 169, 106, 0.32);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-family: "Instrument Serif", Georgia, serif;
+      font-size: 1.55rem;
+      color: #DFC285;
+      letter-spacing: 0.04em;
+      box-shadow: 0 8px 20px rgba(0, 0, 0, 0.35);
+    }
+    .eyebrow {
+      font-size: 0.7rem;
+      font-weight: 600;
+      letter-spacing: 0.18em;
+      text-transform: uppercase;
+      color: #8E95A5;
+      margin-bottom: 8px;
+    }
+    h2 {
+      margin: 0 0 10px 0;
+      font-family: "Instrument Serif", Georgia, serif;
+      font-weight: 400;
+      font-size: 2rem;
+      letter-spacing: 0.01em;
+      line-height: 1.12;
+      color: #F5F6F8;
+    }
+    p {
+      margin: 0 0 24px 0;
+      font-size: 0.87rem;
+      color: #9AA2B2;
+      line-height: 1.55;
+    }
+    .divider {
+      height: 1px;
+      background: rgba(255, 255, 255, 0.07);
+      margin: 0 0 22px 0;
+    }
+    button {
+      width: 100%;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 11px;
+      background: linear-gradient(180deg, #DBC086 0%, #C4A25D 100%);
+      color: #0B0C0E;
+      border: none;
+      border-radius: 10px;
+      padding: 13px 18px;
+      font-family: inherit;
+      font-size: 0.92rem;
+      font-weight: 600;
+      letter-spacing: 0.01em;
+      cursor: pointer;
+      box-shadow: 0 8px 22px rgba(200, 169, 106, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+      transition: transform 0.15s ease, filter 0.15s ease, box-shadow 0.15s ease;
+    }
+    button:hover {
+      filter: brightness(1.05);
+      transform: translateY(-1px);
+      box-shadow: 0 12px 26px rgba(200, 169, 106, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.4);
+    }
+    button:active { transform: translateY(0); }
+    button:disabled { opacity: 0.55; cursor: not-allowed; transform: none; }
+    button.secondary {
+      background: #1A1D24;
+      color: #CFD5E1;
+      border: 1px solid rgba(255, 255, 255, 0.09);
+      padding: 9px 14px;
+      font-size: 0.82rem;
+      font-weight: 500;
+      box-shadow: none;
+    }
+    button.secondary:hover {
+      background: #222630;
+      color: #FFFFFF;
+      transform: none;
+      box-shadow: none;
+    }
+    .status {
+      margin-top: 14px;
+      font-size: 0.81rem;
+      color: #9AA2B2;
+      min-height: 18px;
+      word-break: break-word;
+    }
+    .status.error { color: #F87171; }
+    .fallback-link {
+      display: inline-block;
+      margin-top: 12px;
+      color: #DFC285;
+      font-size: 0.84rem;
+      font-weight: 500;
+      text-decoration: none;
+      border-bottom: 1px solid rgba(223, 194, 133, 0.4);
+      padding-bottom: 2px;
+    }
+    .foot {
+      margin-top: 18px;
+      font-size: 0.74rem;
+      color: #6B7280;
+      letter-spacing: 0.02em;
+    }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+
+  <script type="module">
+    import { initializeApp, getApps } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+    import {
+      getAuth,
+      GoogleAuthProvider,
+      signInWithPopup,
+      signOut,
+      onAuthStateChanged,
+    } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+
+    const sendToStreamlit = (type, payload) => {
+      window.parent.postMessage(
+        Object.assign({ isStreamlitMessage: true, type }, payload),
+        "*"
+      );
+    };
+
+    const setFrameHeight = (height) => {
+      sendToStreamlit("streamlit:setFrameHeight", { height });
+    };
+
+    const setComponentValue = (value) => {
+      sendToStreamlit("streamlit:setComponentValue", { value });
+    };
+
+    let authInstance = null;
+    let unsubAuth = null;
+    let lastSentToken = null;
+    let currentArgs = null;
+
+    function getStandaloneUrl() {
+      let raw = window.location.href;
+      try {
+        if (window.top && window.top.location && window.top.location.href) {
+          raw = window.top.location.href;
+        }
+      } catch (_) {}
+      const url = new URL(raw);
+      if (url.hostname === "127.0.0.1") {
+        url.hostname = "localhost";
+      }
+      return url;
+    }
+
+    function redirectIfLoopbackIp() {
+      try {
+        if (window.top && window.top.location && window.top.location.hostname === "127.0.0.1") {
+          const target = new URL(window.top.location.href);
+          target.hostname = "localhost";
+          window.top.location.replace(target.toString());
+          return true;
+        }
+      } catch (_) {}
+      return false;
+    }
+
+    function initFirebase(cfg) {
+      if (authInstance) return authInstance;
+      const app = getApps().length ? getApps()[0] : initializeApp(cfg);
+      authInstance = getAuth(app);
+      return authInstance;
+    }
+
+    function renderUI(args) {
+      const root = document.getElementById("root");
+      const mode = args.mode || "signin";
+      const cfg = args.firebaseConfig;
+
+      if (!cfg || !cfg.apiKey) {
+        root.innerHTML = `<div class="gate"><div class="emblem">HQ</div><h2>Configuration Missing</h2><p>Authentication settings are not yet initialized.</p></div>`;
+        setFrameHeight(240);
+        return;
+      }
+
+      const auth = initFirebase(cfg);
+
+      if (mode === "signout_button") {
+        root.innerHTML = `
+          <div class="compact">
+            <button id="signout-btn" class="secondary">Sign Out</button>
+          </div>
+        `;
+        setFrameHeight(48);
+        document.getElementById("signout-btn").onclick = async () => {
+          lastSentToken = null;
+          try {
+            await signOut(auth);
+          } catch (_) {}
+          setComponentValue({ action: "signed_out", ts: Date.now() });
+        };
+        return;
+      }
+
+      const standaloneUrl = getStandaloneUrl().toString();
+      const isEmbeddedOuter = (() => {
+        try {
+          return window.top !== window.parent;
+        } catch (_) {
+          return true;
+        }
+      })();
+
+      root.innerHTML = `
+        <div class="gate">
+          <div class="emblem">HQ</div>
+          <div class="eyebrow">Private Command Console</div>
+          <h2>Botfather Mafia HQ</h2>
+          <p>Restricted single-owner terminal. Verify your Google identity to unlock executive routing, tools, and encrypted vaults.</p>
+          <div class="divider"></div>
+          <button id="signin-btn">
+            <svg width="17" height="17" viewBox="0 0 48 48" aria-hidden="true">
+              <path fill="#0B0C0E" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/>
+              <path fill="#0B0C0E" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/>
+              <path fill="#0B0C0E" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/>
+              <path fill="#0B0C0E" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/>
+            </svg>
+            Sign in with Google
+          </button>
+          <div id="status" class="status"></div>
+          <div id="fallback"></div>
+          <div class="foot">Single-user verification enforced server-side</div>
+        </div>
+      `;
+      setFrameHeight(375);
+
+      const statusEl = document.getElementById("status");
+      const fallbackEl = document.getElementById("fallback");
+      const btn = document.getElementById("signin-btn");
+
+      const showFallbackLink = () => {
+        fallbackEl.innerHTML = `<a class="fallback-link" href="${standaloneUrl}" target="_blank" rel="noopener noreferrer">Open in Browser to Sign In</a>`;
+        setFrameHeight(410);
+      };
+
+      if (isEmbeddedOuter) {
+        showFallbackLink();
+      }
+
+      if (args.forceSignOut) {
+        signOut(auth).catch(() => {});
+      }
+
+      if (!unsubAuth) {
+        unsubAuth = onAuthStateChanged(auth, async (user) => {
+          if (user && (!currentArgs || !currentArgs.forceSignOut)) {
+            try {
+              const idToken = await user.getIdToken();
+              if (idToken && idToken !== lastSentToken) {
+                lastSentToken = idToken;
+                statusEl.className = "status";
+                statusEl.textContent = "Verifying identity...";
+                setComponentValue({ action: "signed_in", idToken, ts: Date.now() });
+              }
+            } catch (err) {
+              statusEl.className = "status error";
+              statusEl.textContent = err?.message || "Failed to retrieve auth token.";
+            }
+          }
+        });
+      }
+
+      btn.onclick = async () => {
+        if (redirectIfLoopbackIp()) return;
+        btn.disabled = true;
+        statusEl.className = "status";
+        statusEl.textContent = "Opening Google Sign-In...";
+        try {
+          const provider = new GoogleAuthProvider();
+          provider.setCustomParameters({ prompt: "select_account" });
+          const result = await signInWithPopup(auth, provider);
+          const idToken = await result.user.getIdToken(true);
+          lastSentToken = idToken;
+          statusEl.textContent = "Identity verified. Entering HQ...";
+          setComponentValue({ action: "signed_in", idToken, ts: Date.now() });
+        } catch (err) {
+          const code = err?.code || "";
+          statusEl.className = "status error";
+          statusEl.textContent = err?.message || "Google Sign-In failed.";
+          if (
+            code === "auth/popup-blocked" ||
+            code === "auth/popup-closed-by-user" ||
+            code === "auth/cancelled-popup-request" ||
+            code === "auth/unauthorized-domain"
+          ) {
+            showFallbackLink();
+          }
+          btn.disabled = false;
+        }
+      };
+    }
+
+    window.addEventListener("message", (event) => {
+      if (!event.data || event.data.type !== "streamlit:render") return;
+      currentArgs = event.data.args || {};
+      renderUI(currentArgs);
+    });
+
+    sendToStreamlit("streamlit:componentReady", { apiVersion: 1 });
+    setFrameHeight(365);
+  </script>
+</body>
+</html>

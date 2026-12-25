@@ -1,0 +1,153 @@
+"""Unit tests for Botfather Mafia HQ core modules (crypto, routing, Jev parsing, sandboxed tools)."""
+
+from __future__ import annotations
+
+import os
+import tempfile
+import unittest
+from pathlib import Path
+
+from cryptography.fernet import Fernet
+
+from hq.config import JEV_PROVIDER_NAME, normalize_vault, sanitize_slug, validate_http_url
+from hq.crypto import decrypt_json, encrypt_json
+from hq.jev import parse_jev_report
+from hq.llm import select_auto_route_model
+from hq.tools import (
+    extract_tool_call,
+    resolve_jailed_path,
+    tool_python_exec,
+    tool_workspace_list,
+    tool_workspace_read,
+    tool_workspace_write,
+    validate_external_url,
+)
+
+
+class HQCoreTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._old_key = os.environ.get("VAULT_MASTER_KEY")
+        os.environ["VAULT_MASTER_KEY"] = Fernet.generate_key().decode("utf-8")
+
+    def tearDown(self) -> None:
+        if self._old_key is None:
+            os.environ.pop("VAULT_MASTER_KEY", None)
+        else:
+            os.environ["VAULT_MASTER_KEY"] = self._old_key
+
+    def test_slug_sanitization_prevents_traversal(self) -> None:
+        self.assertEqual(sanitize_slug("../../etc/passwd"), "etc_passwd")
+        self.assertEqual(sanitize_slug("  Senior Architect! "), "senior_architect")
+        self.assertEqual(sanitize_slug("///"), "skill")
+
+    def test_vault_normalization_preserves_jev(self) -> None:
+        vault = normalize_vault({"OPENAI_API_KEY": " sk-test ", "CUSTOM_APIS": {}})
+        self.assertEqual(vault["OPENAI_API_KEY"], "sk-test")
+        self.assertIn(JEV_PROVIDER_NAME, vault["CUSTOM_APIS"])
+
+    def test_fernet_roundtrip(self) -> None:
+        payload = {"DEEPSEEK_API_KEY": "secret-123", "nested": [1, 2, 3]}
+        token = encrypt_json(payload)
+        self.assertNotIn("secret-123", token)
+        self.assertEqual(decrypt_json(token, {}), payload)
+
+    def test_key_aware_auto_router(self) -> None:
+        only_openai = normalize_vault({"OPENAI_API_KEY": "sk-123"})
+        self.assertEqual(select_auto_route_model("Fix this python bug", only_openai), "OpenAI GPT-4.1")
+        self.assertEqual(select_auto_route_model("Write a launch email", only_openai), "OpenAI GPT-4o")
+
+        with_deepseek = normalize_vault({"DEEPSEEK_API_KEY": "ds-123", "GEMINI_API_KEY": "gm-123"})
+        self.assertEqual(select_auto_route_model("Fix this python script", with_deepseek), "DeepSeek-Chat (V3)")
+        self.assertEqual(select_auto_route_model("Summarize meeting notes", with_deepseek), "Gemini 2.5 Flash")
+
+    def test_jev_verdict_parser(self) -> None:
+        report = (
+            "VERDICT: PASS\n"
+            "SCORE: 9.5/10\n"
+            "ACCURACY: 10/10\n"
+            "COMPLETENESS: 9/10\n"
+            "CLARITY: 9.5/10\n"
+            "SAFETY: 9.5/10\n"
+            "Solid work."
+        )
+        v, s, g, rubric = parse_jev_report(report)
+        self.assertEqual(v, "PASS")
+        self.assertEqual(s, 9.5)
+        self.assertEqual(g, "S")
+        self.assertEqual(rubric["accuracy"], 10.0)
+        self.assertEqual(rubric["completeness"], 9.0)
+
+        v2, s2, g2, rubric2 = parse_jev_report("VERDICT: FAIL\nScore 4/10\nMissing edge cases.")
+        self.assertEqual(v2, "FAIL")
+        self.assertEqual(s2, 4.0)
+        self.assertEqual(g2, "D")
+        self.assertEqual(rubric2, {})
+
+    def test_tool_call_extraction(self) -> None:
+        text = 'Let me check.\n```tool\n{"tool": "web_search", "args": {"query": "test"}}\n```'
+        parsed = extract_tool_call(text)
+        self.assertEqual(parsed, ("web_search", {"query": "test"}))
+        self.assertIsNone(extract_tool_call("Final answer without tools."))
+
+    def test_jailed_workspace_and_python_isolation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            with self.assertRaises(ValueError):
+                resolve_jailed_path(root, "../escape.txt")
+            with self.assertRaises(ValueError):
+                resolve_jailed_path(root, "/etc/passwd")
+
+            w = tool_workspace_write(root, "sub/hello.txt", "hello world")
+            self.assertTrue(w.ok)
+            r = tool_workspace_read(root, "sub/hello.txt")
+            self.assertTrue(r.ok)
+            self.assertEqual(r.output, "hello world")
+            lst = tool_workspace_list(root)
+            self.assertTrue(lst.ok)
+            self.assertIn("sub", lst.output)
+
+            # Verify VAULT_MASTER_KEY is stripped inside python_exec subprocess!
+            ex = tool_python_exec(root, "import os; print('KEY=' + str(os.environ.get('VAULT_MASTER_KEY')))")
+            self.assertTrue(ex.ok)
+            self.assertIn("KEY=None", ex.output)
+
+    def test_ssrf_and_url_validation(self) -> None:
+        ok1, _ = validate_http_url("https://api.typesafe.ai/v1")
+        self.assertTrue(ok1)
+        ok2, _ = validate_http_url("ftp://example.com")
+        self.assertFalse(ok2)
+
+        ok3, _ = validate_external_url("http://169.254.169.254/latest/meta-data/")
+        self.assertFalse(ok3)
+        ok4, _ = validate_external_url("http://localhost:8080/admin")
+        self.assertFalse(ok4)
+
+    def test_api_health_and_auth_enforcement(self) -> None:
+        from fastapi.testclient import TestClient
+        import api
+
+        client = TestClient(api.app)
+        h = client.get("/api/health")
+        self.assertEqual(h.status_code, 200)
+        self.assertEqual(h.json(), {"status": "ok"})
+
+        unauth = client.get("/api/bootstrap")
+        self.assertEqual(unauth.status_code, 401)
+
+        unauth_agents = client.get("/api/agents/live")
+        self.assertEqual(unauth_agents.status_code, 401)
+
+        unauth_ctrl = client.post("/api/agents/worker/control", json={"action": "pause"})
+        self.assertEqual(unauth_ctrl.status_code, 401)
+
+        # Verify live agent state registry transitions
+        api._set_agent_state("test-owner", "worker", phase="thinking", progress=45, summary="Testing live state")
+        snap = api._build_live_summary("test-owner")
+        self.assertEqual(snap["activeCount"], 1)
+        worker = next(a for a in snap["agents"] if a["id"] == "worker")
+        self.assertEqual(worker["progress"], 45)
+        self.assertEqual(worker["phase"], "thinking")
+
+
+if __name__ == "__main__":
+    unittest.main()

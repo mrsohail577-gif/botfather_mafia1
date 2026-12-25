@@ -1,0 +1,33 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+vendor/
+*.egg-info/
+
+# Local secrets, keystores & state
+.env
+.env.*
+firebase-applet-config.json
+.botfather-local/
+*.key
+*.keystore
+*.jks
+*.p12
+web/node_modules/
+web/dist/
+
+# Transient agent/build artifacts
+.agents/teamwork/
+.agents/overnight_state.json
+android-twa/.gradle/
+android-twa/build/
+android-twa/app/build/
+
+# IDE / OS
+.DS_Store
+.vscode/
+.idea/
+.pytest_cache/
