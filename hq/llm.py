@@ -10,10 +10,34 @@ from google import genai
 from google.genai import types as genai_types
 from openai import OpenAI
 
-from hq.config import STANDARD_KEY_MAP, validate_http_url
+from hq.config import STANDARD_KEY_MAP, normalize_model_label, validate_http_url
 
 DEFAULT_TIMEOUT_SECONDS = 45.0
 MAX_HISTORY_MESSAGES = 20
+
+DEEPSEEK_MODEL_IDS: dict[str, str] = {
+    "DeepSeek Flash (V4.1)": "deepseek-flash",
+    "DeepSeek V4 Pro": "deepseek-v4-pro",
+}
+
+GEMINI_MODEL_IDS: dict[str, str] = {
+    "Gemini 3.5 Flash-Lite": "gemini-3.5-flash-lite",
+    "Gemini 3.8 Flash": "gemini-3.8-flash",
+    "Gemini 4 Neon": "gemini-4-neon",
+    "Gemini 4 Carbon": "gemini-4-carbon",
+}
+
+OPENAI_MODEL_IDS: dict[str, str] = {
+    "OpenAI GPT-6 Luna": "gpt-6-luna",
+    "OpenAI GPT-6.2 Sol": "gpt-6.2-sol",
+    "OpenAI GPT-6.3 Astra": "gpt-6.3-astra",
+}
+
+CLAUDE_MODEL_IDS: dict[str, str] = {
+    "Claude Haiku 5.5": "claude-haiku-5-5",
+    "Claude Sonnet 5.6": "claude-sonnet-5-6",
+    "Claude Opus 5.6": "claude-opus-5-6",
+}
 
 CODE_KEYWORDS = (
     "code",
@@ -74,53 +98,53 @@ def _trim_history(history: list[dict[str, Any]] | None) -> list[dict[str, str]]:
 
 def is_model_configured(model_label: str, vault: dict[str, Any]) -> bool:
     """Return True if the selected model has a non-empty API key configured."""
-    if model_label.startswith("Custom: "):
-        name = model_label[8:]
+    resolved = normalize_model_label(model_label, default="")
+    if resolved.startswith("Custom: "):
+        name = resolved[8:]
         cfg = vault.get("CUSTOM_APIS", {}).get(name, {})
         return bool(cfg.get("api_key", "").strip() and cfg.get("base_url", "").strip() and cfg.get("model", "").strip())
-    if "DeepSeek" in model_label:
+    if "DeepSeek" in resolved:
         return bool(vault.get("DEEPSEEK_API_KEY", "").strip())
-    if "Gemini" in model_label:
+    if "Gemini" in resolved:
         return bool(vault.get("GEMINI_API_KEY", "").strip())
-    if "OpenAI" in model_label:
+    if "OpenAI" in resolved:
         return bool(vault.get("OPENAI_API_KEY", "").strip())
-    if "Claude" in model_label:
+    if "Claude" in resolved:
         return bool(vault.get("CLAUDE_API_KEY", "").strip())
     return False
 
 
 def select_auto_route_model(prompt: str, vault: dict[str, Any]) -> str:
-    """Choose the best configured provider based on task intent and active vault keys."""
+    """Choose the best configured active model based on task intent and active vault keys."""
     lower = (prompt or "").lower()
     is_code = any(word in lower for word in CODE_KEYWORDS)
     is_reasoning = any(word in lower for word in REASONING_KEYWORDS)
 
     if is_code:
         preference = [
-            "DeepSeek-Chat (V3)",
-            "Claude Sonnet 4",
-            "OpenAI GPT-4.1",
-            "OpenAI GPT-4o",
-            "Gemini 2.5 Pro",
-            "Gemini 2.5 Flash",
+            "DeepSeek Flash (V4.1)",
+            "Claude Sonnet 5.6",
+            "OpenAI GPT-6.2 Sol",
+            "OpenAI GPT-6 Luna",
+            "Gemini 3.8 Flash",
+            "Gemini 3.5 Flash-Lite",
         ]
     elif is_reasoning:
         preference = [
-            "DeepSeek-Reasoner (R1)",
-            "Gemini 2.5 Pro",
-            "Claude Sonnet 4",
-            "OpenAI GPT-4.1",
-            "OpenAI GPT-4o",
-            "DeepSeek-Chat (V3)",
-            "Gemini 2.5 Flash",
+            "DeepSeek V4 Pro",
+            "Gemini 4 Neon",
+            "Claude Sonnet 5.6",
+            "OpenAI GPT-6.2 Sol",
+            "DeepSeek Flash (V4.1)",
+            "Gemini 3.8 Flash",
         ]
     else:
         preference = [
-            "Gemini 2.5 Flash",
-            "OpenAI GPT-4o",
-            "Claude Sonnet 4",
-            "DeepSeek-Chat (V3)",
-            "Gemini 2.5 Pro",
+            "Gemini 3.5 Flash-Lite",
+            "OpenAI GPT-6 Luna",
+            "Claude Haiku 5.5",
+            "DeepSeek Flash (V4.1)",
+            "Gemini 3.8 Flash",
         ]
 
     for candidate in preference:
@@ -145,6 +169,7 @@ def _call_openai_compat(
     messages: list[dict[str, str]],
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
     max_tokens: int | None = None,
+    use_max_completion_tokens: bool = False,
 ) -> tuple[str, str]:
     ok_url, valid_url = validate_http_url(base_url)
     if not ok_url:
@@ -154,7 +179,10 @@ def _call_openai_compat(
     payload_msgs = [{"role": "system", "content": system_prompt}] + messages
     kwargs: dict[str, Any] = {"model": model_id, "messages": payload_msgs}
     if max_tokens is not None:
-        kwargs["max_tokens"] = max_tokens
+        if use_max_completion_tokens:
+            kwargs["max_completion_tokens"] = max_tokens
+        else:
+            kwargs["max_tokens"] = max_tokens
 
     resp = client.chat.completions.create(**kwargs)
     if not resp.choices:
@@ -255,21 +283,22 @@ def call_worker(
     max_tokens: int | None = None,
 ) -> WorkerResult:
     """Invoke a configured worker model safely with multi-turn context and timeouts."""
+    resolved_label = normalize_model_label(model_label, default=model_label)
     msgs = _trim_history(history)
     if not msgs or msgs[-1]["role"] != "user" or msgs[-1]["content"] != user_prompt:
         msgs.append({"role": "user", "content": user_prompt})
 
     try:
-        if model_label.startswith("Custom: "):
-            name = model_label[8:]
+        if resolved_label.startswith("Custom: "):
+            name = resolved_label[8:]
             cfg = vault.get("CUSTOM_APIS", {}).get(name, {})
             key = cfg.get("api_key", "").strip()
             base_url = cfg.get("base_url", "").strip()
             model_id = cfg.get("model", "").strip()
             if not key:
-                return WorkerResult(False, "", model_label, error=f"Missing API key for {name} in Master Vault.")
+                return WorkerResult(False, "", resolved_label, error=f"Missing API key for {name} in Master Vault.")
             if not base_url or not model_id:
-                return WorkerResult(False, "", model_label, error=f"Incomplete Base URL or Model ID for {name}.")
+                return WorkerResult(False, "", resolved_label, error=f"Incomplete Base URL or Model ID for {name}.")
             content, reasoning = _call_openai_compat(
                 base_url=base_url,
                 api_key=key,
@@ -279,13 +308,16 @@ def call_worker(
                 timeout=timeout,
                 max_tokens=max_tokens,
             )
-            return WorkerResult(True, content, model_label, reasoning=reasoning)
+            return WorkerResult(True, content, resolved_label, reasoning=reasoning)
 
-        if "DeepSeek" in model_label:
+        if "DeepSeek" in resolved_label:
             key = vault.get("DEEPSEEK_API_KEY", "").strip()
             if not key:
-                return WorkerResult(False, "", model_label, error="Missing DeepSeek API key in Master Vault.")
-            model_id = "deepseek-reasoner" if "R1" in model_label else "deepseek-chat"
+                return WorkerResult(False, "", resolved_label, error="Missing DeepSeek API key in Master Vault.")
+            model_id = DEEPSEEK_MODEL_IDS.get(
+                resolved_label,
+                "deepseek-v4-pro" if "Pro" in resolved_label else "deepseek-flash",
+            )
             content, reasoning = _call_openai_compat(
                 base_url="https://api.deepseek.com",
                 api_key=key,
@@ -295,13 +327,13 @@ def call_worker(
                 timeout=timeout,
                 max_tokens=max_tokens,
             )
-            return WorkerResult(True, content, model_label, reasoning=reasoning)
+            return WorkerResult(True, content, resolved_label, reasoning=reasoning)
 
-        if "Gemini" in model_label:
+        if "Gemini" in resolved_label:
             key = vault.get("GEMINI_API_KEY", "").strip()
             if not key:
-                return WorkerResult(False, "", model_label, error="Missing Gemini API key in Master Vault.")
-            model_id = "gemini-2.5-pro" if "Pro" in model_label else "gemini-2.5-flash"
+                return WorkerResult(False, "", resolved_label, error="Missing Gemini API key in Master Vault.")
+            model_id = GEMINI_MODEL_IDS.get(resolved_label, "gemini-3.5-flash-lite")
             content = _call_gemini(
                 api_key=key,
                 model_id=model_id,
@@ -310,13 +342,13 @@ def call_worker(
                 timeout=timeout,
                 max_tokens=max_tokens,
             )
-            return WorkerResult(True, content, model_label)
+            return WorkerResult(True, content, resolved_label)
 
-        if "OpenAI" in model_label:
+        if "OpenAI" in resolved_label:
             key = vault.get("OPENAI_API_KEY", "").strip()
             if not key:
-                return WorkerResult(False, "", model_label, error="Missing OpenAI API key in Master Vault.")
-            model_id = "gpt-4.1" if "4.1" in model_label else "gpt-4o"
+                return WorkerResult(False, "", resolved_label, error="Missing OpenAI API key in Master Vault.")
+            model_id = OPENAI_MODEL_IDS.get(resolved_label, "gpt-6-luna")
             content, _ = _call_openai_compat(
                 base_url="https://api.openai.com/v1",
                 api_key=key,
@@ -325,27 +357,29 @@ def call_worker(
                 messages=msgs,
                 timeout=timeout,
                 max_tokens=max_tokens,
+                use_max_completion_tokens=True,
             )
-            return WorkerResult(True, content, model_label)
+            return WorkerResult(True, content, resolved_label)
 
-        if "Claude" in model_label:
+        if "Claude" in resolved_label:
             key = vault.get("CLAUDE_API_KEY", "").strip()
             if not key:
-                return WorkerResult(False, "", model_label, error="Missing Claude API key in Master Vault.")
+                return WorkerResult(False, "", resolved_label, error="Missing Claude API key in Master Vault.")
+            model_id = CLAUDE_MODEL_IDS.get(resolved_label, "claude-sonnet-5-6")
             content = _call_claude(
                 api_key=key,
-                model_id="claude-sonnet-4-20250514",
+                model_id=model_id,
                 system_prompt=system_prompt,
                 messages=msgs,
                 timeout=timeout,
                 max_tokens=max_tokens or 4096,
             )
-            return WorkerResult(True, content, model_label)
+            return WorkerResult(True, content, resolved_label)
 
-        return WorkerResult(False, "", model_label, error=f"Unsupported model selection: {model_label}")
+        return WorkerResult(False, "", resolved_label, error=f"Unsupported model selection: {resolved_label}")
 
     except Exception as exc:
-        return WorkerResult(False, "", model_label, error=f"{model_label} error: {exc}")
+        return WorkerResult(False, "", resolved_label, error=f"{resolved_label} error: {exc}")
 
 
 def test_provider_connection(provider_name: str, vault: dict[str, Any], *, is_custom: bool = False) -> tuple[bool, str]:
@@ -354,10 +388,10 @@ def test_provider_connection(provider_name: str, vault: dict[str, Any], *, is_cu
         label = f"Custom: {provider_name}"
     else:
         mapping = {
-            "DeepSeek": "DeepSeek-Chat (V3)",
-            "Gemini": "Gemini 2.5 Flash",
-            "OpenAI": "OpenAI GPT-4o",
-            "Claude": "Claude Sonnet 4",
+            "DeepSeek": "DeepSeek Flash (V4.1)",
+            "Gemini": "Gemini 3.5 Flash-Lite",
+            "OpenAI": "OpenAI GPT-6 Luna",
+            "Claude": "Claude Haiku 5.5",
         }
         if provider_name not in STANDARD_KEY_MAP:
             return False, f"Unknown provider: {provider_name}"
@@ -369,7 +403,7 @@ def test_provider_connection(provider_name: str, vault: dict[str, Any], *, is_cu
         "Ping",
         vault,
         timeout=15.0,
-        max_tokens=12,
+        max_tokens=64,
     )
     if res.ok:
         return True, f"Connected ({label}): {res.content[:60]}"

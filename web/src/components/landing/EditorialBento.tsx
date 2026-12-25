@@ -21,17 +21,17 @@ export const EditorialBento: React.FC = () => {
 
   const routeMap = {
     code: {
-      model: 'DeepSeek-Chat (V3)',
+      model: 'DeepSeek Flash (V4.1)',
       tools: 'workspace_read · python_exec',
       gate: 'Approval required before write/exec',
     },
     research: {
-      model: 'Gemini 2.5 Flash',
+      model: 'Gemini 3.8 Flash',
       tools: 'web_search · http_fetch',
       gate: 'SSRF-guarded external requests',
     },
     strategy: {
-      model: 'Claude Sonnet 4 / GPT-4.1',
+      model: 'Claude Sonnet 5.6 / GPT-6.2 Sol',
       tools: 'Playbook prompt · Jev Auto-Grade',
       gate: 'Auto-revise up to 3 passes on FAIL',
     },
@@ -226,10 +226,10 @@ export const EditorialBento: React.FC = () => {
 
               <div className="ed-vault-matrix">
                 {[
-                  { name: 'DeepSeek V3 / R1', state: 'Fernet' },
-                  { name: 'Gemini 2.5 Flash / Pro', state: 'Fernet' },
-                  { name: 'OpenAI GPT-4o / 4.1', state: 'Fernet' },
-                  { name: 'Claude Sonnet 4', state: 'Fernet' },
+                  { name: 'DeepSeek Flash / V4 Pro', state: 'Fernet' },
+                  { name: 'Gemini 3.8 / 4 Carbon', state: 'Fernet' },
+                  { name: 'OpenAI GPT-6.2 / 6.3', state: 'Fernet' },
+                  { name: 'Claude Sonnet / Opus 5.6', state: 'Fernet' },
                   { name: 'Jev (TypeSafe AI)', state: 'Protected' },
                   { name: 'Secret Room Notes', state: 'Isolated' },
                 ].map((item) => (

@@ -37,14 +37,39 @@ STANDARD_KEY_MAP = {
 }
 
 STANDARD_MODELS = [
-    "DeepSeek-Chat (V3)",
-    "DeepSeek-Reasoner (R1)",
-    "Gemini 2.5 Flash",
-    "Gemini 2.5 Pro",
-    "OpenAI GPT-4o",
-    "OpenAI GPT-4.1",
-    "Claude Sonnet 4",
+    "DeepSeek Flash (V4.1)",
+    "DeepSeek V4 Pro",
+    "Gemini 3.5 Flash-Lite",
+    "Gemini 3.8 Flash",
+    "Gemini 4 Neon",
+    "Gemini 4 Carbon",
+    "OpenAI GPT-6 Luna",
+    "OpenAI GPT-6.2 Sol",
+    "OpenAI GPT-6.3 Astra",
+    "Claude Haiku 5.5",
+    "Claude Sonnet 5.6",
+    "Claude Opus 5.6",
 ]
+
+# Automatic silent migration for any previously saved Firestore sockets, sessions, or skills
+LEGACY_MODEL_MIGRATIONS: dict[str, str] = {
+    "DeepSeek-Chat (V3)": "DeepSeek Flash (V4.1)",
+    "DeepSeek-Reasoner (R1)": "DeepSeek V4 Pro",
+    "Gemini 2.5 Flash": "Gemini 3.5 Flash-Lite",
+    "Gemini 2.5 Pro": "Gemini 3.8 Flash",
+    "OpenAI GPT-4o": "OpenAI GPT-6 Luna",
+    "OpenAI GPT-4.1": "OpenAI GPT-6.2 Sol",
+    "Claude Sonnet 4": "Claude Sonnet 5.6",
+}
+
+
+def normalize_model_label(label: str | None, *, default: str = "Auto-Route") -> str:
+    """Trim and auto-upgrade retired legacy model labels to their verified active replacements."""
+    cleaned = str(label or "").strip()[:120]
+    if not cleaned:
+        return default
+    return LEGACY_MODEL_MIGRATIONS.get(cleaned, cleaned)
+
 
 DEFAULT_VAULT: dict[str, Any] = {
     "DEEPSEEK_API_KEY": "",
@@ -61,7 +86,7 @@ STARTER_SKILLS = [
         "slug": "senior_architect",
         "name": "Senior Code Architect",
         "description": "Designs clean, secure, production-ready code and reviews diffs thoroughly.",
-        "defaultModel": "DeepSeek-Chat (V3)",
+        "defaultModel": "DeepSeek Flash (V4.1)",
         "prompt": (
             "You are a Principal Software Architect in Botfather Mafia HQ.\n"
             "Rules:\n"
@@ -74,7 +99,7 @@ STARTER_SKILLS = [
         "slug": "research_analyst",
         "name": "Executive Research Analyst",
         "description": "Researches topics deeply using live web tools and produces executive briefs.",
-        "defaultModel": "Gemini 2.5 Pro",
+        "defaultModel": "Gemini 3.8 Flash",
         "prompt": (
             "You are an Executive Research Analyst in Botfather Mafia HQ.\n"
             "Rules:\n"
@@ -87,7 +112,7 @@ STARTER_SKILLS = [
         "slug": "operations_strategist",
         "name": "Operations & SOP Strategist",
         "description": "Turns messy goals into clear checklists, SOPs, and execution plans.",
-        "defaultModel": "OpenAI GPT-4o",
+        "defaultModel": "OpenAI GPT-6.2 Sol",
         "prompt": (
             "You are an Operations Strategist in Botfather Mafia HQ.\n"
             "Rules:\n"

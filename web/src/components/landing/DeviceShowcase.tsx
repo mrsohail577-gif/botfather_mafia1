@@ -84,7 +84,7 @@ export const DeviceShowcase: React.FC = () => {
                     }}
                   >
                     <strong style={{ fontSize: '0.78rem', color: 'var(--ed-ink-strong)' }}>
-                      Auto-Route · DeepSeek V3
+                      Auto-Route · DeepSeek Flash (V4.1)
                     </strong>
                     <span className="ds-inline-tag">
                       <ShieldCheck size={13} /> Jev PASS · 9.6/10

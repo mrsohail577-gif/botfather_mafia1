@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from hq.agent import execute_order
-from hq.config import JEV_PROVIDER_NAME, sanitize_slug
+from hq.config import JEV_PROVIDER_NAME, normalize_model_label, sanitize_slug
 from hq.jev import run_jev_audit
 from hq.llm import call_worker, select_auto_route_model
 
@@ -151,7 +151,7 @@ def normalize_socket_item(raw: dict[str, Any], *, builtin_default: dict[str, Any
     model = (
         f"Custom: {JEV_PROVIDER_NAME}"
         if is_jev
-        else str(raw.get("model") or base.get("model") or "Auto-Route").strip()[:120]
+        else normalize_model_label(raw.get("model") or base.get("model") or "Auto-Route")
     )
     mindset = str(raw.get("mindset") if "mindset" in raw else base.get("mindset") or "").strip()[:16000]
     raw_tools = raw.get("tools") if isinstance(raw.get("tools"), list) else base.get("tools", [])

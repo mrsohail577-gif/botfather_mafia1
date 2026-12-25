@@ -5,7 +5,7 @@ Private, single-user AI command center built with Streamlit—featuring multi-pr
 ## Features
 
 - **Strict Single-User Access:** Google Sign-In verified server-side via Firebase Admin SDK, restricted strictly to the authorized owner email (`HQ_OWNER_EMAIL`).
-- **Executive Chat & Smart Router:** Persistent multi-turn chat sessions (create, switch, export Markdown, delete), selectable Library Skills/SOPs, and key-aware Auto-Routing across DeepSeek (V3/R1), Gemini (2.5 Flash/Pro), OpenAI (GPT-4o / GPT-4.1), Claude Sonnet 4, and custom OpenAI-compatible endpoints.
+- **Executive Chat & Smart Router:** Persistent multi-turn chat sessions (create, switch, export Markdown, delete), selectable Library Skills/SOPs, and key-aware Auto-Routing across DeepSeek (Flash V4.1 / V4 Pro), Gemini (3.5 Flash-Lite / 3.8 Flash / 4 Neon / 4 Carbon), OpenAI (GPT-6 Luna / 6.2 Sol / 6.3 Astra), Claude (Haiku 5.5 / Sonnet 5.6 / Opus 5.6), and custom OpenAI-compatible endpoints.
 - **Jev — Independent Supreme Judge:** Strictly bound to `Jev (TypeSafe AI)` (`https://api.typesafe.ai/v1` / `botfather-jev`) with structured `VERDICT: PASS/FAIL` + `/10` parsing, persistent Audit History, and an automatic `FAIL -> revise -> re-audit` loop (1–3 retries).
 - **Autonomous Agent Tools (Sandboxed):**
   - Jailed workspace file operations (`workspace_list`, `workspace_read`, `workspace_write`) with strict path-traversal prevention.

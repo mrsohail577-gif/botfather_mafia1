@@ -17,6 +17,7 @@ from hq.config import (
     DEFAULT_VAULT,
     STARTER_SKILLS,
     get_firestore_database_id,
+    normalize_model_label,
     normalize_vault,
     sanitize_slug,
     utc_now_iso,
@@ -68,6 +69,7 @@ class HQStore:
         for snap in query.stream():
             row = snap.to_dict() or {}
             row["id"] = snap.id
+            row["workerModel"] = normalize_model_label(row.get("workerModel"))
             items.append(row)
         items.sort(key=lambda x: str(x.get("updatedAt") or ""), reverse=True)
         return items[:limit]
@@ -83,7 +85,7 @@ class HQStore:
         doc_data = {
             "ownerId": self.owner_id,
             "title": (title or "New Executive Session")[:200],
-            "workerModel": (worker_model or "Auto-Route")[:120],
+            "workerModel": normalize_model_label(worker_model),
             "skillId": (skill_id or "")[:128],
             "messages": [],
             "createdAt": now,
@@ -106,7 +108,7 @@ class HQStore:
         doc_data = {
             "ownerId": self.owner_id,
             "title": (title or "Executive Session")[:200],
-            "workerModel": (worker_model or "Auto-Route")[:120],
+            "workerModel": normalize_model_label(worker_model),
             "skillId": (skill_id or "")[:128],
             "messages": messages[-100:],
             "createdAt": created_at or now,
@@ -131,6 +133,7 @@ class HQStore:
         for snap in query.stream():
             row = snap.to_dict() or {}
             row["id"] = snap.id
+            row["defaultModel"] = normalize_model_label(row.get("defaultModel"))
             items.append(row)
         items.sort(key=lambda x: str(x.get("name") or "").lower())
         return items
@@ -154,7 +157,7 @@ class HQStore:
             "name": name.strip()[:120],
             "description": description.strip()[:400],
             "prompt": prompt.strip()[:32000],
-            "defaultModel": (default_model or "Auto-Route")[:120],
+            "defaultModel": normalize_model_label(default_model),
             "createdAt": created_at or now,
             "updatedAt": now,
         }

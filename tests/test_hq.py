@@ -53,12 +53,13 @@ class HQCoreTests(unittest.TestCase):
 
     def test_key_aware_auto_router(self) -> None:
         only_openai = normalize_vault({"OPENAI_API_KEY": "sk-123"})
-        self.assertEqual(select_auto_route_model("Fix this python bug", only_openai), "OpenAI GPT-4.1")
-        self.assertEqual(select_auto_route_model("Write a launch email", only_openai), "OpenAI GPT-4o")
+        self.assertEqual(select_auto_route_model("Fix this python bug", only_openai), "OpenAI GPT-6.2 Sol")
+        self.assertEqual(select_auto_route_model("Write a launch email", only_openai), "OpenAI GPT-6 Luna")
 
         with_deepseek = normalize_vault({"DEEPSEEK_API_KEY": "ds-123", "GEMINI_API_KEY": "gm-123"})
-        self.assertEqual(select_auto_route_model("Fix this python script", with_deepseek), "DeepSeek-Chat (V3)")
-        self.assertEqual(select_auto_route_model("Summarize meeting notes", with_deepseek), "Gemini 2.5 Flash")
+        self.assertEqual(select_auto_route_model("Fix this python script", with_deepseek), "DeepSeek Flash (V4.1)")
+        self.assertEqual(select_auto_route_model("Analyze the architecture strategy", with_deepseek), "DeepSeek V4 Pro")
+        self.assertEqual(select_auto_route_model("Summarize meeting notes", with_deepseek), "Gemini 3.5 Flash-Lite")
 
     def test_jev_verdict_parser(self) -> None:
         report = (
@@ -150,7 +151,7 @@ class HQCoreTests(unittest.TestCase):
 
         # Verify socket & mission endpoints enforce single-user auth
         self.assertEqual(client.get("/api/sockets").status_code, 401)
-        self.assertEqual(client.put("/api/sockets/bulk", json={"assignments": {"coder": "DeepSeek-Chat (V3)"}}).status_code, 401)
+        self.assertEqual(client.put("/api/sockets/bulk", json={"assignments": {"coder": "DeepSeek Flash (V4.1)"}}).status_code, 401)
         self.assertEqual(client.post("/api/missions/launch", json={"sessionId": "s1", "mission": "hi"}).status_code, 401)
 
         # Verify Android TWA Digital Asset Links, Service Worker & signed APK download
@@ -162,23 +163,35 @@ class HQCoreTests(unittest.TestCase):
 
     def test_plug_and_play_sockets_normalization(self) -> None:
         from hq.company import DEFAULT_SOCKETS, normalize_sockets
+        from hq.config import LEGACY_MODEL_MIGRATIONS, STANDARD_MODELS
+        from hq.llm import CLAUDE_MODEL_IDS, DEEPSEEK_MODEL_IDS, GEMINI_MODEL_IDS, OPENAI_MODEL_IDS
 
         defaults = normalize_sockets([])
         self.assertEqual(len(defaults), len(DEFAULT_SOCKETS))
 
+        # Every standard model must have an explicit verified API ID mapping
+        all_mapped = {**DEEPSEEK_MODEL_IDS, **GEMINI_MODEL_IDS, **OPENAI_MODEL_IDS, **CLAUDE_MODEL_IDS}
+        for model_label in STANDARD_MODELS:
+            self.assertIn(model_label, all_mapped)
+
         custom_list = normalize_sockets([
-            {"id": "coder", "name": "Coder Socket", "model": "OpenAI GPT-4.1", "mindset": "Rust & Python focus", "tools": ["python_exec", "invalid_tool"]},
-            {"id": "jev", "name": "Jev Judge Socket", "model": "OpenAI GPT-4o"},  # Jev model remains protected
-            {"id": "security_lead", "name": "Security Lead", "role": "AppSec", "model": "Claude Sonnet 4", "mindset": "Audit everything", "tools": ["workspace_read"]},
+            {"id": "coder", "name": "Coder Socket", "model": "OpenAI GPT-6.2 Sol", "mindset": "Rust & Python focus", "tools": ["python_exec", "invalid_tool"]},
+            {"id": "jev", "name": "Jev Judge Socket", "model": "OpenAI GPT-6 Luna"},  # Jev model remains protected
+            {"id": "security_lead", "name": "Security Lead", "role": "AppSec", "model": "Claude Sonnet 5.6", "mindset": "Audit everything", "tools": ["workspace_read"]},
+            # Retired legacy model names saved in Firestore should auto-migrate silently
+            {"id": "planner", "name": "Planner Socket", "model": "Gemini 2.5 Pro"},
+            {"id": "voice", "name": "Voice Socket", "model": "OpenAI GPT-4o"},
         ])
         by_id = {s["id"]: s for s in custom_list}
-        self.assertEqual(by_id["coder"]["model"], "OpenAI GPT-4.1")
+        self.assertEqual(by_id["coder"]["model"], "OpenAI GPT-6.2 Sol")
         self.assertEqual(by_id["coder"]["tools"], ["python_exec"])
         self.assertEqual(by_id["jev"]["model"], f"Custom: {JEV_PROVIDER_NAME}")
         self.assertTrue(by_id["jev"]["protectedModel"])
         self.assertIn("security_lead", by_id)
         self.assertFalse(by_id["security_lead"]["builtin"])
-        self.assertEqual(by_id["security_lead"]["model"], "Claude Sonnet 4")
+        self.assertEqual(by_id["security_lead"]["model"], "Claude Sonnet 5.6")
+        self.assertEqual(by_id["planner"]["model"], LEGACY_MODEL_MIGRATIONS["Gemini 2.5 Pro"])
+        self.assertEqual(by_id["voice"]["model"], LEGACY_MODEL_MIGRATIONS["OpenAI GPT-4o"])
 
     def test_clone_and_mesh_starter_scripts(self) -> None:
         from fastapi.testclient import TestClient
