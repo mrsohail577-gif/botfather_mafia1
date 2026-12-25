@@ -17,6 +17,7 @@ import type {
   CloneStats,
   JevAuditRecord,
   LiveAgentSnapshot,
+  ModelSocket,
   PendingApproval,
   Skill,
 } from '../types';
@@ -29,10 +30,13 @@ interface Props {
   activeSessionId: string;
   models: string[];
   skills: Skill[];
+  sockets: ModelSocket[];
   jevOnline: boolean;
   jevProviderName: string;
   jumpSkillId: string;
+  jumpSocketId: string;
   onConsumeJumpSkill: () => void;
+  onConsumeJumpSocket: () => void;
   onSelectSession: (id: string) => void;
   onSessionsChange: (sessions: ChatSession[]) => void;
   onAuditsAdded: (audits: JevAuditRecord[], cloneStats?: CloneStats) => void;
@@ -55,10 +59,13 @@ export const ChatView: React.FC<Props> = ({
   activeSessionId,
   models,
   skills,
+  sockets,
   jevOnline,
   jevProviderName,
   jumpSkillId,
+  jumpSocketId,
   onConsumeJumpSkill,
+  onConsumeJumpSocket,
   onSelectSession,
   onSessionsChange,
   onAuditsAdded,
@@ -69,6 +76,7 @@ export const ChatView: React.FC<Props> = ({
 
   const [workerChoice, setWorkerChoice] = useState(activeSession?.workerModel || 'Auto-Route');
   const [skillId, setSkillId] = useState(activeSession?.skillId || '');
+  const [socketId, setSocketId] = useState('');
   const [showControls, setShowControls] = useState(false);
   const [voiceOpen, setVoiceOpen] = useState(false);
 
@@ -106,6 +114,20 @@ export const ChatView: React.FC<Props> = ({
       onConsumeJumpSkill();
     }
   }, [jumpSkillId]);
+
+  useEffect(() => {
+    if (jumpSocketId) {
+      setSocketId(jumpSocketId);
+      const sock = sockets.find((s) => s.id === jumpSocketId);
+      if (sock) {
+        if (models.includes(sock.model)) setWorkerChoice(sock.model);
+        if (sock.tools?.length) setAllowedTools(sock.tools);
+        setMaxSteps(sock.maxSteps || 5);
+        setRequireApproval(Boolean(sock.requireApproval));
+      }
+      onConsumeJumpSocket();
+    }
+  }, [jumpSocketId]);
 
   useEffect(() => {
     feedEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
@@ -189,9 +211,15 @@ export const ChatView: React.FC<Props> = ({
     onSessionsChange([updated, ...sessions.filter((s) => s.id !== updated.id)]);
   };
 
-  const executePromptText = async (rawText: string): Promise<string | null> => {
+  const executePromptText = async (rawText: string, overrideSocketId?: string): Promise<string | null> => {
     if (!activeSession || !rawText.trim() || busy || pending) return null;
     const text = rawText.trim();
+    const chosenSocketId = overrideSocketId !== undefined ? overrideSocketId : socketId;
+    const matchedSock = sockets.find((s) => s.id === chosenSocketId);
+    const effectiveModel =
+      overrideSocketId && matchedSock && models.includes(matchedSock.model)
+        ? matchedSock.model
+        : workerChoice;
     setBusy(true);
     setError('');
 
@@ -208,8 +236,9 @@ export const ChatView: React.FC<Props> = ({
         body: JSON.stringify({
           sessionId: activeSession.id,
           prompt: text,
-          workerChoice,
+          workerChoice: effectiveModel,
           skillId,
+          socketId: chosenSocketId,
           agentMode,
           allowedTools,
           maxSteps,
@@ -295,7 +324,7 @@ export const ChatView: React.FC<Props> = ({
 
   return (
     <div className="bm-chat-wrap">
-      {/* Quiet, Uncluttered Session & Model Controls */}
+      {/* Quiet, Uncluttered Session, Socket & Model Controls */}
       <div className="bm-chat-meta-row">
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
           <select
@@ -309,6 +338,32 @@ export const ChatView: React.FC<Props> = ({
                 {s.title} ({s.messages?.length || 0})
               </option>
             ))}
+          </select>
+
+          <select
+            aria-label="Active Model Socket"
+            className="bm-quiet-select"
+            value={socketId}
+            onChange={(e) => {
+              const nextSid = e.target.value;
+              setSocketId(nextSid);
+              const found = sockets.find((s) => s.id === nextSid);
+              if (found) {
+                if (models.includes(found.model)) setWorkerChoice(found.model);
+                if (found.tools?.length) setAllowedTools(found.tools);
+                setMaxSteps(found.maxSteps || 5);
+                setRequireApproval(Boolean(found.requireApproval));
+              }
+            }}
+          >
+            <option value="">Default Orchestrator</option>
+            {sockets
+              .filter((s) => s.enabled && !s.protectedModel)
+              .map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name}
+                </option>
+              ))}
           </select>
 
           <select
@@ -661,7 +716,7 @@ export const ChatView: React.FC<Props> = ({
         chatError={error}
         lastAssistantReply={[...messages].reverse().find((m) => m.role === 'assistant')?.content || ''}
         onClose={() => setVoiceOpen(false)}
-        onSubmitVoicePrompt={executePromptText}
+        onSubmitVoicePrompt={(text) => executePromptText(text, 'voice')}
       />
     </div>
   );

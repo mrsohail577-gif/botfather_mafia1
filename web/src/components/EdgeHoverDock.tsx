@@ -7,6 +7,7 @@ import {
   Lock,
   Pause,
   Play,
+  Plug,
   Scale,
   Send,
 } from 'lucide-react';
@@ -14,6 +15,7 @@ import type {
   CloneStats,
   JevAuditRecord,
   LiveAgentSnapshot,
+  ModelSocket,
   NavTab,
   ProviderStatus,
   SecretLog,
@@ -23,6 +25,7 @@ import type {
 interface Props {
   activeTab: NavTab;
   liveAgents: LiveAgentSnapshot;
+  sockets: ModelSocket[];
   audits: JevAuditRecord[];
   skills: Skill[];
   providers: ProviderStatus[];
@@ -41,6 +44,7 @@ interface Props {
 export const EdgeHoverDock: React.FC<Props> = ({
   activeTab,
   liveAgents,
+  sockets,
   audits,
   skills,
   providers,
@@ -56,6 +60,7 @@ export const EdgeHoverDock: React.FC<Props> = ({
   const [ctrlBusy, setCtrlBusy] = useState(false);
 
   const onlineProviders = providers.filter((p) => p.online).length;
+  const enabledSockets = sockets.filter((s) => s.enabled).length;
   const latestAudit = audits[0] || null;
   const pctClone = Math.min(
     100,
@@ -184,6 +189,30 @@ export const EdgeHoverDock: React.FC<Props> = ({
         >
           <Activity size={19} />
           <span className={`bm-edge-badge ${liveAgents.activeCount > 0 ? 'amber' : ''}`} />
+        </button>
+      </div>
+
+      {/* 2. Plug-and-Play Model Sockets Pop-Up */}
+      <div className="bm-edge-slot">
+        <div className="bm-edge-popup">
+          <div className="bm-popup-head">
+            <span className="bm-popup-tag">Model Sockets</span>
+            <span className="bm-popup-status">{enabledSockets}/{sockets.length} Plugged</span>
+          </div>
+          <p className="bm-popup-summary">
+            Hot-swap models and mindsets for Planner, Coder, Researcher, Strategist, Voice, or launch a Team Mission.
+          </p>
+          <button type="button" className="btn-3d btn-3d-orange btn-3d-sm" onClick={() => onSelectTab('sockets')}>
+            Open Socket Rack
+          </button>
+        </div>
+        <button
+          type="button"
+          className={`bm-edge-trigger ${activeTab === 'sockets' ? 'active' : ''}`}
+          aria-label="Model Sockets"
+          onClick={() => onSelectTab('sockets')}
+        >
+          <Plug size={18} />
         </button>
       </div>
 

@@ -1,4 +1,4 @@
-export type NavTab = 'chat' | 'jev' | 'secrets' | 'skills' | 'vault' | 'clone';
+export type NavTab = 'chat' | 'sockets' | 'jev' | 'secrets' | 'skills' | 'vault' | 'clone';
 export type ThemeMode = 'light' | 'dark';
 
 export interface UserProfile {
@@ -116,6 +116,39 @@ export interface LiveAgentSnapshot {
   summaryMarkdown: string;
 }
 
+export interface ModelSocket {
+  id: string;
+  name: string;
+  category: 'planning' | 'coding' | 'research' | 'strategy' | 'voice' | 'judge' | 'custom' | string;
+  role: string;
+  model: string;
+  mindset: string;
+  tools: string[];
+  requireApproval: boolean;
+  maxSteps: number;
+  enabled: boolean;
+  builtin: boolean;
+  protectedModel: boolean;
+}
+
+export interface MissionTaskRecord {
+  socketId: string;
+  socketName: string;
+  model: string;
+  subtask: string;
+  ok: boolean;
+  output: string;
+}
+
+export interface MissionRecord {
+  mission: string;
+  planSummary: string;
+  plannerModel: string;
+  completedAt: string;
+  tasks: MissionTaskRecord[];
+  jevAudits: JevAuditRecord[];
+}
+
 export interface BootstrapData {
   user: UserProfile;
   models: string[];
@@ -127,5 +160,7 @@ export interface BootstrapData {
   audits: JevAuditRecord[];
   secrets: SecretLog[];
   cloneStats: CloneStats;
+  sockets?: ModelSocket[];
   liveAgents?: LiveAgentSnapshot;
+  latestMission?: MissionRecord | null;
 }

@@ -8,6 +8,7 @@ import {
   LogOut,
   MessageSquare,
   Moon,
+  Plug,
   Scale,
   Sun,
 } from 'lucide-react';
@@ -22,6 +23,7 @@ import { JevView } from './components/JevView';
 import { LandingView } from './components/landing/LandingView';
 import { SecretRoomView } from './components/SecretRoomView';
 import { SkillsView } from './components/SkillsView';
+import { SocketsView } from './components/SocketsView';
 import { VaultView } from './components/VaultView';
 
 const NAV_ITEMS: Array<{
@@ -32,6 +34,7 @@ const NAV_ITEMS: Array<{
   tag?: string;
 }> = [
   { id: 'chat', label: 'Chat', shortLabel: 'Chat', icon: MessageSquare },
+  { id: 'sockets', label: 'Sockets', shortLabel: 'Sockets', icon: Plug },
   { id: 'jev', label: 'Jev Judge', shortLabel: 'Jev', icon: Scale },
   { id: 'skills', label: 'Playbooks', shortLabel: 'Skills', icon: BookOpen },
   { id: 'vault', label: 'Vault', shortLabel: 'Vault', icon: KeyRound },
@@ -104,6 +107,7 @@ export const App: React.FC = () => {
   const [tab, setTab] = useState<NavTab>('chat');
   const [activeSessionId, setActiveSessionId] = useState('');
   const [jumpSkillId, setJumpSkillId] = useState('');
+  const [jumpSocketId, setJumpSocketId] = useState('');
   const [liveAgents, setLiveAgents] = useState<LiveAgentSnapshot>(DEFAULT_LIVE);
   const [pinnedSlot, setPinnedSlot] = useState<string | null>(null);
 
@@ -324,10 +328,13 @@ export const App: React.FC = () => {
             activeSessionId={activeSessionId}
             models={data.models}
             skills={data.skills}
+            sockets={data.sockets || []}
             jevOnline={data.jevOnline}
             jevProviderName={data.jevProviderName}
             jumpSkillId={jumpSkillId}
+            jumpSocketId={jumpSocketId}
             onConsumeJumpSkill={() => setJumpSkillId('')}
+            onConsumeJumpSocket={() => setJumpSocketId('')}
             onSelectSession={setActiveSessionId}
             onSessionsChange={(sessions) => setData((prev) => (prev ? { ...prev, sessions } : prev))}
             onAuditsAdded={(auditsAdded, cloneStats) =>
@@ -343,6 +350,37 @@ export const App: React.FC = () => {
             }
             onLiveAgentsUpdate={setLiveAgents}
             onOpenAgentsPopup={() => setPinnedSlot('agents')}
+          />
+        )}
+
+        {tab === 'sockets' && (
+          <SocketsView
+            token={idToken}
+            sockets={data.sockets || []}
+            models={data.models}
+            activeSessionId={activeSessionId || data.sessions[0]?.id || ''}
+            latestMission={data.latestMission}
+            onSocketsChange={(sockets) => setData((prev) => (prev ? { ...prev, sockets } : prev))}
+            onUseSocketInChat={(sid) => {
+              setJumpSocketId(sid);
+              setTab('chat');
+            }}
+            onMissionComplete={({ session, mission, auditsAdded, cloneStats, liveAgents: nextLive }) => {
+              setData((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      sessions: [session, ...prev.sessions.filter((s) => s.id !== session.id)],
+                      latestMission: mission,
+                      audits: [...(auditsAdded || []), ...prev.audits],
+                      cloneStats: cloneStats || prev.cloneStats,
+                    }
+                  : prev
+              );
+              if (nextLive) setLiveAgents(nextLive);
+              setActiveSessionId(session.id);
+              setTab('chat');
+            }}
           />
         )}
 
@@ -399,6 +437,7 @@ export const App: React.FC = () => {
       <EdgeHoverDock
         activeTab={tab}
         liveAgents={liveAgents}
+        sockets={data.sockets || []}
         audits={data.audits}
         skills={data.skills}
         providers={data.providers}
