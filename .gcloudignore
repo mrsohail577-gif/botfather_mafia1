@@ -16,3 +16,4 @@ coverage/
 *.d.ts
 *.tsbuildinfo
 .botfather-local/
+android-twa/
