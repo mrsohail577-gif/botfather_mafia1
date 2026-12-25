@@ -387,11 +387,16 @@ export const EditorialBento: React.FC = () => {
                 </p>
               </div>
               <div className="ed-mobile-feature-row">
-                <h3 className="ed-h3">Zero-bloat installable web app</h3>
+                <h3 className="ed-h3">Installable Android app &amp; web companion</h3>
                 <p className="ed-body">
-                  Install directly to your Android home screen with full-bleed standalone chrome, safe-area padding,
-                  and OAuth-compliant sign-in.
+                  Install our signed Android TWA package or add directly to your home screen for full-screen standalone
+                  chrome and OAuth-compliant Google Sign-In.
                 </p>
+                <div style={{ marginTop: 10 }}>
+                  <a href="/download/botfather-mafia.apk" download className="hl-btn hl-btn-sm">
+                    <Smartphone size={14} /> Download Android APK
+                  </a>
+                </div>
               </div>
             </div>
           </div>

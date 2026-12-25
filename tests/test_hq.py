@@ -152,6 +152,13 @@ class HQCoreTests(unittest.TestCase):
         self.assertEqual(client.get("/api/sockets").status_code, 401)
         self.assertEqual(client.post("/api/missions/launch", json={"sessionId": "s1", "mission": "hi"}).status_code, 401)
 
+        # Verify Android TWA Digital Asset Links, Service Worker & signed APK download
+        al = client.get("/.well-known/assetlinks.json")
+        self.assertEqual(al.status_code, 200)
+        self.assertEqual(al.json()[0]["target"]["package_name"], "com.botfather.mafia")
+        self.assertEqual(client.get("/sw.js").status_code, 200)
+        self.assertEqual(client.get("/download/botfather-mafia.apk").status_code, 200)
+
     def test_plug_and_play_sockets_normalization(self) -> None:
         from hq.company import DEFAULT_SOCKETS, normalize_sockets
 

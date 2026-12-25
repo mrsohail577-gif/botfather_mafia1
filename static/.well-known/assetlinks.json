@@ -1,0 +1,12 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "com.botfather.mafia",
+      "sha256_cert_fingerprints": [
+        "D4:CF:22:FE:04:AE:95:EE:4D:5D:EE:9A:50:33:D5:14:8F:3B:81:14:DE:44:E6:93:39:89:CC:AC:53:F5:96:DF"
+      ]
+    }
+  }
+]

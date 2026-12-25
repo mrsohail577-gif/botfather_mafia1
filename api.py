@@ -1176,6 +1176,34 @@ def pwa_manifest():
     return FileResponse(path, media_type="application/manifest+json")
 
 
+@app.get("/sw.js")
+def pwa_service_worker():
+    path = STATIC_DIR / "sw.js"
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="sw.js missing")
+    return FileResponse(path, media_type="application/javascript")
+
+
+@app.get("/.well-known/assetlinks.json")
+def android_assetlinks():
+    path = STATIC_DIR / ".well-known" / "assetlinks.json"
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="assetlinks.json missing")
+    return FileResponse(path, media_type="application/json")
+
+
+@app.get("/download/botfather-mafia.apk")
+def download_android_apk():
+    path = STATIC_DIR / "botfather-mafia-release.apk"
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="Android APK not built yet.")
+    return FileResponse(
+        path,
+        media_type="application/vnd.android.package-archive",
+        filename="botfather-mafia-release.apk",
+    )
+
+
 @app.get("/{full_path:path}")
 def spa_fallback(full_path: str):
     if full_path.startswith("api/"):
