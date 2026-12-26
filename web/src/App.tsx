@@ -1,48 +1,35 @@
 import React, { useEffect, useState } from 'react';
 import { onAuthStateChanged, type Auth, type User } from 'firebase/auth';
 import {
-  BookOpen,
-  Cpu,
-  KeyRound,
-  Lock,
+  Activity,
+  Brain,
+  Compass,
   LogOut,
   MessageSquare,
   Moon,
-  Plug,
-  Scale,
+  Shield,
   Sun,
-  Zap,
 } from 'lucide-react';
 import { ApiError, apiFetch } from './lib/api';
 import { initFirebaseAuth, signOutUser } from './lib/firebase';
 import type { BootstrapData, LiveAgentSnapshot, NavTab, ThemeMode } from './types';
-import { AutomationsView } from './components/AutomationsView';
+import { BrainHubView } from './components/BrainHubView';
 import { BrandLogo } from './components/BrandLogo';
 import { ChatView } from './components/ChatView';
-import { CloneMeshView } from './components/CloneMeshView';
-import { EdgeHoverDock } from './components/EdgeHoverDock';
-import { JevView } from './components/JevView';
 import { LandingView } from './components/landing/LandingView';
-import { SecretRoomView } from './components/SecretRoomView';
-import { SkillsView } from './components/SkillsView';
-import { SocketsView } from './components/SocketsView';
-import { VaultView } from './components/VaultView';
+import { LiveInspectorDrawer } from './components/LiveInspectorDrawer';
+import { MissionsHubView } from './components/MissionsHubView';
+import { VaultHubView } from './components/VaultHubView';
 
 const NAV_ITEMS: Array<{
   id: NavTab;
   label: string;
-  shortLabel: string;
   icon: React.FC<{ size?: number }>;
-  tag?: string;
 }> = [
-  { id: 'chat', label: 'Chat', shortLabel: 'Chat', icon: MessageSquare },
-  { id: 'sockets', label: 'Sockets', shortLabel: 'Sockets', icon: Plug },
-  { id: 'automate', label: 'Automate', shortLabel: 'Auto', icon: Zap },
-  { id: 'jev', label: 'Jev Judge', shortLabel: 'Jev', icon: Scale },
-  { id: 'skills', label: 'Playbooks', shortLabel: 'Skills', icon: BookOpen },
-  { id: 'vault', label: 'Vault', shortLabel: 'Vault', icon: KeyRound },
-  { id: 'secrets', label: 'Secret', shortLabel: 'Secret', icon: Lock },
-  { id: 'clone', label: 'Clone & Mesh', shortLabel: 'Clone', icon: Cpu, tag: 'Soon' },
+  { id: 'command', label: 'Command', icon: MessageSquare },
+  { id: 'missions', label: 'Missions', icon: Compass },
+  { id: 'brain', label: 'Brain', icon: Brain },
+  { id: 'vault', label: 'Vault', icon: Shield },
 ];
 
 const DEFAULT_LIVE: LiveAgentSnapshot = {
@@ -107,12 +94,13 @@ export const App: React.FC = () => {
 
   const [data, setData] = useState<BootstrapData | null>(null);
   const [showLanding, setShowLanding] = useState(false);
-  const [tab, setTab] = useState<NavTab>('chat');
+  const [tab, setTab] = useState<NavTab>('command');
+  const [vaultSection, setVaultSection] = useState<'budget' | 'keys' | 'jev' | 'secrets' | 'clone'>('budget');
   const [activeSessionId, setActiveSessionId] = useState('');
   const [jumpSkillId, setJumpSkillId] = useState('');
   const [jumpSocketId, setJumpSocketId] = useState('');
   const [liveAgents, setLiveAgents] = useState<LiveAgentSnapshot>(DEFAULT_LIVE);
-  const [pinnedSlot, setPinnedSlot] = useState<string | null>(null);
+  const [inspectorOpen, setInspectorOpen] = useState(false);
 
   // Sync theme to document root & follow system changes if user hasn't manually overridden
   useEffect(() => {
@@ -150,13 +138,13 @@ export const App: React.FC = () => {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (pinnedSlot) setPinnedSlot(null);
-        else if (tab !== 'chat') setTab('chat');
+        if (inspectorOpen) setInspectorOpen(false);
+        else if (tab !== 'command') setTab('command');
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [pinnedSlot, tab]);
+  }, [inspectorOpen, tab]);
 
   useEffect(() => {
     let unsub: (() => void) | null = null;
@@ -245,58 +233,101 @@ export const App: React.FC = () => {
     );
   }
 
+  const budget = data.budget || null;
+  const dailyRatio = budget
+    ? budget.todayUsd / Math.max(0.01, budget.settings.dailyCapUsd)
+    : 0;
+  const latestGoal = (data.goals && data.goals[0]) || null;
+
   return (
     <div className="bm-shell">
-      {/* Minimal Hairline Top Navigation Bar */}
-      <header className="bm-topbar">
-        <button
-          type="button"
-          className="bm-brand-btn"
-          onClick={() => {
-            setTab('chat');
-            setPinnedSlot(null);
-          }}
-        >
-          <BrandLogo size={30} />
-          <span className="bm-brand-name">Botfather Mafia</span>
-        </button>
+      {/* Calm 4-Area Hairline Command Bar (Manus · Linear · n8n · Muse) */}
+      <header className="cc-topbar">
+        <div className="cc-brand-group">
+          <button
+            type="button"
+            className="bm-brand-btn"
+            onClick={() => {
+              setTab('command');
+              setInspectorOpen(false);
+            }}
+          >
+            <BrandLogo size={28} />
+            <span className="bm-brand-name">Botfather Mafia</span>
+          </button>
+        </div>
 
-        <nav className="bm-nav" aria-label="Main navigation">
-          {NAV_ITEMS.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              className={`bm-nav-link ${tab === item.id ? 'active' : ''}`}
-              onClick={() => {
-                setTab(item.id);
-                setPinnedSlot(null);
-              }}
-            >
-              <span>{item.label}</span>
-              {item.tag && <span className="bm-nav-subtag">{item.tag}</span>}
-            </button>
-          ))}
+        <nav className="cc-nav-pill" aria-label="Main navigation">
+          {NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                className={`cc-nav-tab ${tab === item.id ? 'active' : ''}`}
+                onClick={() => {
+                  setTab(item.id);
+                  setInspectorOpen(false);
+                }}
+              >
+                <Icon size={15} />
+                <span>{item.label}</span>
+              </button>
+            );
+          })}
         </nav>
 
-        <div className="bm-topbar-right">
-          <button
-            type="button"
-            className="bm-quiet-btn"
-            onClick={() => setShowLanding(true)}
-            title="View product landing page"
-          >
-            Overview
-          </button>
+        <div className="cc-top-actions">
+          {/* Live Spend Shield Pill */}
+          {budget && (
+            <button
+              type="button"
+              className="cc-spend-pill"
+              onClick={() => {
+                setVaultSection('budget');
+                setTab('vault');
+                setInspectorOpen(false);
+              }}
+              title={
+                budget.deepseekOffPeak
+                  ? 'UK Off-Peak active: DeepSeek Flash (V4.1) 50% cheaper right now. Click to manage Spend Shield.'
+                  : 'Click to open Spend Shield & Usage Ledger.'
+              }
+            >
+              <span className={`cc-spend-dot ${dailyRatio >= 0.75 ? 'warn' : ''}`} />
+              <span>${budget.todayUsd.toFixed(2)}</span>
+              <span className="cc-spend-hide-sm" style={{ color: 'var(--ink-soft)' }}>
+                / ${budget.settings.dailyCapUsd.toFixed(2)}
+              </span>
+              {budget.deepseekOffPeak && (
+                <span
+                  className="cc-spend-hide-sm"
+                  style={{
+                    color: 'var(--sage)',
+                    fontSize: '0.7rem',
+                    fontWeight: 700,
+                    marginLeft: 2,
+                  }}
+                >
+                  50% Off
+                </span>
+              )}
+            </button>
+          )}
 
+          {/* Live Execution Slide-Over Drawer Trigger */}
           <button
             type="button"
-            className="bm-live-trigger"
-            onClick={() => setPinnedSlot((cur) => (cur === 'agents' ? null : 'agents'))}
-            title="Inspect live agents"
+            className="cc-spend-pill"
+            onClick={() => setInspectorOpen((cur) => !cur)}
+            title="Inspect live agents & active missions"
           >
-            <span className={`bm-pulse-dot ${liveAgents.activeCount > 0 ? 'working' : ''}`} />
-            <span>
-              {liveAgents.activeCount > 0 ? `${liveAgents.activeCount} Working` : 'Agents Ready'}
+            <Activity
+              size={14}
+              color={liveAgents.activeCount > 0 ? 'var(--amber)' : 'var(--sage)'}
+            />
+            <span className="cc-spend-hide-sm">
+              {liveAgents.activeCount > 0 ? `${liveAgents.activeCount} Active` : 'Live'}
             </span>
           </button>
 
@@ -307,7 +338,7 @@ export const App: React.FC = () => {
             aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`}
             title={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`}
           >
-            {theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}
+            {theme === 'dark' ? <Sun size={17} /> : <Moon size={17} />}
           </button>
 
           <button
@@ -317,14 +348,14 @@ export const App: React.FC = () => {
             aria-label="Sign out"
             title={`Sign out (${data.user.email})`}
           >
-            <LogOut size={18} />
+            <LogOut size={17} />
           </button>
         </div>
       </header>
 
-      {/* Main Content Stage */}
-      <main className={`bm-stage ${tab !== 'chat' ? 'wide' : ''}`}>
-        {tab === 'chat' && (
+      {/* Main Content Stage — 4 Calm Areas */}
+      <main className={`bm-stage ${tab !== 'command' ? 'wide' : ''}`}>
+        {tab === 'command' && (
           <ChatView
             token={idToken}
             sessions={data.sessions}
@@ -352,22 +383,75 @@ export const App: React.FC = () => {
               )
             }
             onLiveAgentsUpdate={setLiveAgents}
-            onOpenAgentsPopup={() => setPinnedSlot('agents')}
+            onBudgetUpdate={(nextBudget) =>
+              setData((prev) => (prev ? { ...prev, budget: nextBudget } : prev))
+            }
+            onOpenAgentsPopup={() => setInspectorOpen(true)}
           />
         )}
 
-        {tab === 'sockets' && (
-          <SocketsView
+        {tab === 'missions' && (
+          <MissionsHubView
+            token={idToken}
+            models={data.models}
+            sockets={data.sockets || []}
+            goals={data.goals || []}
+            automations={data.automations || []}
+            automationRuns={data.automationRuns || []}
+            mcpServers={data.mcpServers || []}
+            onGoalsChange={(goals, nextBudget) =>
+              setData((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      goals,
+                      budget: nextBudget ?? prev.budget,
+                    }
+                  : prev
+              )
+            }
+            onAutomationsChange={(automations, runs) =>
+              setData((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      automations,
+                      automationRuns: runs ?? prev.automationRuns,
+                    }
+                  : prev
+              )
+            }
+            onMcpServersChange={(mcpServers) =>
+              setData((prev) => (prev ? { ...prev, mcpServers } : prev))
+            }
+            onSkillDraftsAdded={(drafts) =>
+              setData((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      skillDrafts: [...drafts, ...(prev.skillDrafts || [])],
+                    }
+                  : prev
+              )
+            }
+          />
+        )}
+
+        {tab === 'brain' && (
+          <BrainHubView
             token={idToken}
             sockets={data.sockets || []}
             models={data.models}
             providers={data.providers}
             activeSessionId={activeSessionId || data.sessions[0]?.id || ''}
             latestMission={data.latestMission}
+            memories={data.memories || []}
+            skills={data.skills}
+            skillDrafts={data.skillDrafts || []}
             onSocketsChange={(sockets) => setData((prev) => (prev ? { ...prev, sockets } : prev))}
             onUseSocketInChat={(sid) => {
               setJumpSocketId(sid);
-              setTab('chat');
+              setTab('command');
             }}
             onMissionComplete={({ session, mission, auditsAdded, cloneStats, liveAgents: nextLive }) => {
               setData((prev) =>
@@ -383,36 +467,16 @@ export const App: React.FC = () => {
               );
               if (nextLive) setLiveAgents(nextLive);
               setActiveSessionId(session.id);
-              setTab('chat');
+              setTab('command');
             }}
-          />
-        )}
-
-        {tab === 'automate' && (
-          <AutomationsView
-            token={idToken}
-            models={data.models}
-            sockets={data.sockets || []}
-            memories={data.memories || []}
-            automations={data.automations || []}
-            automationRuns={data.automationRuns || []}
-            mcpServers={data.mcpServers || []}
-            goals={data.goals || []}
-            skillDrafts={data.skillDrafts || []}
-            onMemoriesChange={(memories) => setData((prev) => (prev ? { ...prev, memories } : prev))}
-            onAutomationsChange={(automations, runs) =>
-              setData((prev) =>
-                prev
-                  ? {
-                      ...prev,
-                      automations,
-                      automationRuns: runs ?? prev.automationRuns,
-                    }
-                  : prev
-              )
+            onMemoriesChange={(memories) =>
+              setData((prev) => (prev ? { ...prev, memories } : prev))
             }
-            onMcpServersChange={(mcpServers) => setData((prev) => (prev ? { ...prev, mcpServers } : prev))}
-            onGoalsChange={(goals) => setData((prev) => (prev ? { ...prev, goals } : prev))}
+            onSkillsChange={(skills) => setData((prev) => (prev ? { ...prev, skills } : prev))}
+            onActivateSkill={(sid) => {
+              setJumpSkillId(sid);
+              setTab('command');
+            }}
             onSkillDraftsChange={(skillDrafts, skills) =>
               setData((prev) =>
                 prev
@@ -427,87 +491,64 @@ export const App: React.FC = () => {
           />
         )}
 
-        {tab === 'jev' && (
-          <JevView
+        {tab === 'vault' && (
+          <VaultHubView
             token={idToken}
-            audits={data.audits}
+            budget={budget}
+            providers={data.providers}
             jevOnline={data.jevOnline}
             jevProviderName={data.jevProviderName}
+            audits={data.audits}
+            secrets={data.secrets}
+            cloneStats={data.cloneStats}
+            initialSection={vaultSection}
+            onBudgetChange={(nextBudget) =>
+              setData((prev) => (prev ? { ...prev, budget: nextBudget } : prev))
+            }
+            onVaultUpdated={(providers, models, jevOnline) =>
+              setData((prev) => (prev ? { ...prev, providers, models, jevOnline } : prev))
+            }
             onAuditsChange={(audits, cloneStats) =>
               setData((prev) =>
                 prev ? { ...prev, audits, cloneStats: cloneStats || prev.cloneStats } : prev
               )
             }
-          />
-        )}
-
-        {tab === 'secrets' && (
-          <SecretRoomView
-            token={idToken}
-            secrets={data.secrets}
             onSecretsChange={(secrets) => setData((prev) => (prev ? { ...prev, secrets } : prev))}
           />
         )}
-
-        {tab === 'skills' && (
-          <SkillsView
-            token={idToken}
-            skills={data.skills}
-            models={data.models}
-            onSkillsChange={(skills) => setData((prev) => (prev ? { ...prev, skills } : prev))}
-            onActivateSkill={(sid) => {
-              setJumpSkillId(sid);
-              setTab('chat');
-            }}
-          />
-        )}
-
-        {tab === 'vault' && (
-          <VaultView
-            token={idToken}
-            providers={data.providers}
-            jevProviderName={data.jevProviderName}
-            onVaultUpdated={(providers, models, jevOnline) =>
-              setData((prev) => (prev ? { ...prev, providers, models, jevOnline } : prev))
-            }
-          />
-        )}
-
-        {tab === 'clone' && <CloneMeshView token={idToken} stats={data.cloneStats} />}
       </main>
 
-      {/* Collapsed Right-Edge Floating Rail with Hover/Click 3D Pop-Ups */}
-      <EdgeHoverDock
-        activeTab={tab}
+      {/* Calm Slide-Over Live Execution Drawer */}
+      <LiveInspectorDrawer
+        open={inspectorOpen}
         liveAgents={liveAgents}
-        sockets={data.sockets || []}
-        audits={data.audits}
-        skills={data.skills}
-        providers={data.providers}
-        secrets={data.secrets}
-        cloneStats={data.cloneStats}
-        pinnedSlot={pinnedSlot}
-        onPinSlot={setPinnedSlot}
+        latestGoal={latestGoal}
+        budget={budget}
+        onClose={() => setInspectorOpen(false)}
         onSelectTab={(next) => {
+          if (next === 'vault') setVaultSection('budget');
           setTab(next);
-          setPinnedSlot(null);
+          setInspectorOpen(false);
         }}
         onControlAgent={handleControlAgent}
       />
 
-      {/* Clean Mobile Bottom Dock */}
-      <nav className="mobile-dock" aria-label="Mobile navigation">
+      {/* Spacious 4-Icon Mobile Bottom Dock */}
+      <nav className="cc-mobile-dock" aria-label="Mobile navigation">
         {NAV_ITEMS.map((item) => {
           const Icon = item.icon;
           return (
             <button
               key={item.id}
               type="button"
-              className={`mobile-dock-btn ${tab === item.id ? 'active' : ''}`}
-              onClick={() => setTab(item.id)}
+              className={`cc-mobile-btn ${tab === item.id ? 'active' : ''}`}
+              onClick={() => {
+                setTab(item.id);
+                setInspectorOpen(false);
+              }}
             >
-              <Icon size={18} />
-              <span>{item.shortLabel}</span>
+              <Icon size={19} />
+              <span>{item.label}</span>
             </button>
           );
         })}

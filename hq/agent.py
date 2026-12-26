@@ -56,6 +56,29 @@ class ExecutionOutcome:
     trace: list[dict[str, Any]] = field(default_factory=list)
     jev_audits: list[dict[str, Any]] = field(default_factory=list)
     pending_approval: PendingApproval | None = None
+    cost_usd: float = 0.0
+    input_tokens: int = 0
+    output_tokens: int = 0
+
+
+def _compact_working_messages(messages: list[dict[str, str]]) -> list[dict[str, str]]:
+    """Compact older TOOL_RESULT payloads (>2 turns old) so multi-step coding loops never snowball tokens."""
+    if len(messages) <= 4:
+        return messages
+    cutoff = len(messages) - 4
+    compacted: list[dict[str, str]] = []
+    for idx, msg in enumerate(messages):
+        content = msg.get("content", "")
+        if idx < cutoff and msg.get("role") == "user" and content.startswith("TOOL_RESULT ") and len(content) > 600:
+            compacted.append(
+                {
+                    "role": "user",
+                    "content": content[:520] + "\n...[earlier tool output compacted to save tokens]",
+                }
+            )
+        else:
+            compacted.append(msg)
+    return compacted
 
 
 def _run_tool_loop(
@@ -79,9 +102,14 @@ def _run_tool_loop(
     memories: list[dict[str, Any]] | None = None,
     memory_hook: Any = None,
     mcp_registry: dict[str, dict[str, Any]] | None = None,
+    usage_hook: Callable[[dict[str, Any]], None] | None = None,
 ) -> ExecutionOutcome:
     last_reasoning = ""
     consecutive_failures: dict[str, int] = {}
+    total_cost = 0.0
+    total_in = 0
+    total_out = 0
+
     for step_num in range(start_step, max_steps + 1):
         if check_control:
             paused, steer_note = check_control()
@@ -99,6 +127,9 @@ def _run_tool_loop(
                     model=model_label,
                     reasoning=last_reasoning,
                     trace=trace,
+                    cost_usd=round(total_cost, 6),
+                    input_tokens=total_in,
+                    output_tokens=total_out,
                 )
 
         if on_status:
@@ -110,13 +141,29 @@ def _run_tool_loop(
                 f"Reasoning on step {step_num} of {max_steps} using {model_label}...",
             )
 
+        compact_msgs = _compact_working_messages(working_messages)
         res = call_worker(
             model_label,
             system_prompt,
-            working_messages[-1]["content"],
+            compact_msgs[-1]["content"],
             vault,
-            history=working_messages[:-1],
+            history=compact_msgs[:-1],
         )
+        if res.ok:
+            total_cost += res.cost_usd
+            total_in += res.input_tokens
+            total_out += res.output_tokens
+            if usage_hook:
+                usage_hook(
+                    {
+                        "model": res.model,
+                        "inputTokens": res.input_tokens,
+                        "outputTokens": res.output_tokens,
+                        "cacheReadTokens": res.cache_read_tokens,
+                        "costUsd": res.cost_usd,
+                        "kind": "agent_step",
+                    }
+                )
         if not res.ok:
             return ExecutionOutcome(
                 ok=False,
@@ -124,6 +171,9 @@ def _run_tool_loop(
                 model=model_label,
                 error=res.error,
                 trace=trace,
+                cost_usd=round(total_cost, 6),
+                input_tokens=total_in,
+                output_tokens=total_out,
             )
         if res.reasoning:
             last_reasoning = res.reasoning
@@ -136,6 +186,9 @@ def _run_tool_loop(
                 model=model_label,
                 reasoning=last_reasoning,
                 trace=trace,
+                cost_usd=round(total_cost, 6),
+                input_tokens=total_in,
+                output_tokens=total_out,
             )
 
         tool_name, args = tool_call
@@ -155,6 +208,9 @@ def _run_tool_loop(
                 model=model_label,
                 reasoning=last_reasoning,
                 trace=trace,
+                cost_usd=round(total_cost, 6),
+                input_tokens=total_in,
+                output_tokens=total_out,
                 pending_approval=PendingApproval(
                     tool=tool_name,
                     args=args,
@@ -225,21 +281,49 @@ def _run_tool_loop(
             "content": "Tool step budget reached. Provide your complete final answer now without calling additional tools.",
         }
     )
+    compact_msgs = _compact_working_messages(working_messages)
     final_res = call_worker(
         model_label,
         system_prompt,
-        working_messages[-1]["content"],
+        compact_msgs[-1]["content"],
         vault,
-        history=working_messages[:-1],
+        history=compact_msgs[:-1],
     )
+    if final_res.ok:
+        total_cost += final_res.cost_usd
+        total_in += final_res.input_tokens
+        total_out += final_res.output_tokens
+        if usage_hook:
+            usage_hook(
+                {
+                    "model": final_res.model,
+                    "inputTokens": final_res.input_tokens,
+                    "outputTokens": final_res.output_tokens,
+                    "cacheReadTokens": final_res.cache_read_tokens,
+                    "costUsd": final_res.cost_usd,
+                    "kind": "agent_final",
+                }
+            )
     if not final_res.ok:
-        return ExecutionOutcome(False, "", model_label, error=final_res.error, trace=trace)
+        return ExecutionOutcome(
+            False,
+            "",
+            model_label,
+            error=final_res.error,
+            trace=trace,
+            cost_usd=round(total_cost, 6),
+            input_tokens=total_in,
+            output_tokens=total_out,
+        )
     return ExecutionOutcome(
         ok=True,
         content=final_res.content,
         model=model_label,
         reasoning=final_res.reasoning or last_reasoning,
         trace=trace,
+        cost_usd=round(total_cost, 6),
+        input_tokens=total_in,
+        output_tokens=total_out,
     )
 
 
@@ -344,6 +428,7 @@ def execute_order(
     memories: list[dict[str, Any]] | None = None,
     memory_hook: Any = None,
     mcp_servers: list[dict[str, Any]] | None = None,
+    usage_hook: Callable[[dict[str, Any]], None] | None = None,
 ) -> ExecutionOutcome:
     """Run a worker order (with Standing Orders, Personal Memory, sandboxed + MCP tools, and Jev auto-revise)."""
     from hq.mcp_client import build_mcp_tool_registry
@@ -389,6 +474,7 @@ def execute_order(
         memories=memories,
         memory_hook=memory_hook,
         mcp_registry=mcp_registry,
+        usage_hook=usage_hook,
     )
     if outcome.pending_approval is not None:
         return outcome
@@ -419,6 +505,7 @@ def resume_pending_approval(
     memories: list[dict[str, Any]] | None = None,
     memory_hook: Any = None,
     mcp_servers: list[dict[str, Any]] | None = None,
+    usage_hook: Callable[[dict[str, Any]], None] | None = None,
 ) -> ExecutionOutcome:
     """Resume an autonomous agent execution after user approves or rejects a sensitive tool call."""
     from hq.mcp_client import build_mcp_tool_registry
@@ -495,6 +582,7 @@ def resume_pending_approval(
         memories=memories,
         memory_hook=memory_hook,
         mcp_registry=mcp_registry,
+        usage_hook=usage_hook,
     )
     if outcome.pending_approval is not None:
         return outcome

@@ -100,9 +100,9 @@ const MODEL_PRESETS: SocketPreset[] = [
     tier: 'Recommended · Best ROI',
     spendNote: 'High reasoning, controlled spend',
     summary:
-      'Uses DeepSeek V4 Pro for architectural planning, DeepSeek Flash (V4.1) for fast coding, Gemini 3.8 Flash for live research, Claude Sonnet 5.6 for strategy, and Gemini 3.5 Flash-Lite for voice.',
+      'Uses DeepSeek Flash (V4.1) for fast architectural planning & coding (50% off in UK off-peak), Gemini 3.8 Flash for live research, Claude Sonnet 5.6 (90% cached) for strategy, and Gemini 3.5 Flash-Lite for voice.',
     assignments: {
-      planner: 'DeepSeek V4 Pro',
+      planner: 'DeepSeek Flash (V4.1)',
       coder: 'DeepSeek Flash (V4.1)',
       researcher: 'Gemini 3.8 Flash',
       strategist: 'Claude Sonnet 5.6',
@@ -129,9 +129,9 @@ const MODEL_PRESETS: SocketPreset[] = [
 const SOCKET_OPTIMIZATION_GUIDE = [
   {
     socket: 'Planner Socket',
-    budgetPick: 'Gemini 3.5 Flash-Lite / DeepSeek V4 Pro / Kimi K3.2 Flash',
-    powerPick: 'Gemini 4 Carbon / Claude Fable 5.2',
-    why: 'Strong structured decomposition & edge-case checks before any worker spends tokens.',
+    budgetPick: 'DeepSeek Flash (V4.1) / Gemini 3.8 Flash / Kimi K3.2 Flash',
+    powerPick: 'Gemini 4 Carbon / Claude Sonnet 5.6 (Cached)',
+    why: 'DeepSeek V4.1 Flash beats older V4 Pro on speed, agentic benchmarks & cost; use 1 cached Claude call only for high-stakes blueprint critique.',
   },
   {
     socket: 'Coder Socket',

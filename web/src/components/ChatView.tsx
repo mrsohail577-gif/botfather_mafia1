@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import type {
+  BudgetSummary,
   ChatSession,
   CloneStats,
   JevAuditRecord,
@@ -41,6 +42,7 @@ interface Props {
   onSessionsChange: (sessions: ChatSession[]) => void;
   onAuditsAdded: (audits: JevAuditRecord[], cloneStats?: CloneStats) => void;
   onLiveAgentsUpdate: (snapshot: LiveAgentSnapshot) => void;
+  onBudgetUpdate?: (budget: BudgetSummary) => void;
   onOpenAgentsPopup: () => void;
 }
 
@@ -70,6 +72,7 @@ export const ChatView: React.FC<Props> = ({
   onSessionsChange,
   onAuditsAdded,
   onLiveAgentsUpdate,
+  onBudgetUpdate,
   onOpenAgentsPopup,
 }) => {
   const activeSession = sessions.find((s) => s.id === activeSessionId) || sessions[0];
@@ -231,6 +234,7 @@ export const ChatView: React.FC<Props> = ({
         auditsAdded?: JevAuditRecord[];
         cloneStats?: CloneStats;
         liveAgents?: LiveAgentSnapshot;
+        budget?: BudgetSummary;
       }>('/api/chat/execute', token, {
         method: 'POST',
         body: JSON.stringify({
@@ -250,6 +254,7 @@ export const ChatView: React.FC<Props> = ({
       });
       updateSessionInList(res.session);
       if (res.liveAgents) onLiveAgentsUpdate(res.liveAgents);
+      if (res.budget && onBudgetUpdate) onBudgetUpdate(res.budget);
 
       if (res.status === 'approval_required' && res.pendingApproval) {
         setPending(res.pendingApproval);

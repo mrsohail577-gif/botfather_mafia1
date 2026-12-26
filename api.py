@@ -392,6 +392,7 @@ async def bootstrap(user: AuthUser = Depends(get_current_user)) -> dict[str, Any
         mcp_servers = store.list_mcp_servers(include_secrets=False)
         goals = store.list_goals(limit=30)
         skill_drafts = store.list_skill_drafts(limit=30)
+        budget = store.get_usage_summary()
         return {
             "user": {"uid": user.uid, "email": user.email, "name": user.name, "picture": user.picture},
             "models": ["Auto-Route"] + get_all_models(vault),
@@ -410,6 +411,7 @@ async def bootstrap(user: AuthUser = Depends(get_current_user)) -> dict[str, Any
             "mcpServers": mcp_servers,
             "goals": goals,
             "skillDrafts": skill_drafts,
+            "budget": budget,
             "liveAgents": _build_live_summary(user.uid),
             "latestMission": _LATEST_MISSIONS.get(user.uid),
         }
@@ -811,7 +813,21 @@ async def chat_execute(body: ChatExecuteBody, user: AuthUser = Depends(get_curre
                 model=JEV_PROVIDER_NAME if target_id == "jev" else chosen_model,
             )
 
+        from hq.budget import evaluate_budget_guard
         from hq.memory import build_memory_context_block
+
+        budget_snap = store.get_usage_summary()
+        allowed_budget, guarded_model, budget_note = evaluate_budget_guard(
+            requested_model=chosen_model,
+            today_usd=budget_snap["todayUsd"],
+            month_usd=budget_snap["monthUsd"],
+            run_usd=0.0,
+            settings=budget_snap["settings"],
+            vault=vault,
+        )
+        if not allowed_budget:
+            raise HTTPException(status_code=402, detail=budget_note)
+        chosen_model = guarded_model
 
         owner_memories = store.list_memories(limit=120)
         owner_mcp_servers = store.list_mcp_servers(include_secrets=True)
@@ -836,6 +852,7 @@ async def chat_execute(body: ChatExecuteBody, user: AuthUser = Depends(get_curre
                 memories=owner_memories,
                 memory_hook=store.save_memory,
                 mcp_servers=owner_mcp_servers,
+                usage_hook=store.record_usage,
             )
         except Exception:
             _set_agent_state(user.uid, "orchestrator", phase="ready", progress=100, summary="Ready for next order.")
@@ -913,6 +930,7 @@ async def chat_execute(body: ChatExecuteBody, user: AuthUser = Depends(get_curre
             skill_id=body.skillId,
         )
         res["liveAgents"] = _build_live_summary(user.uid)
+        res["budget"] = store.get_usage_summary()
         return res
 
     return await asyncio.to_thread(_run)
@@ -1755,6 +1773,191 @@ async def delete_skill_draft_api(draft_id: str, user: AuthUser = Depends(get_cur
         return {"skillDrafts": store.list_skill_drafts()}
 
     return await asyncio.to_thread(_del)
+
+
+# ---------- Budget Spend Shield & Usage Ledger ----------
+
+class BudgetUpdateBody(BaseModel):
+    dailyCapUsd: float = Field(default=2.0, ge=0.1, le=500.0)
+    perRunCapUsd: float = Field(default=0.25, ge=0.02, le=50.0)
+    monthlyCapUsd: float = Field(default=15.0, ge=0.5, le=2000.0)
+    autoDowngrade: bool = True
+    blockOverDailyCap: bool = True
+
+
+@app.get("/api/budget")
+async def get_budget_api(user: AuthUser = Depends(get_current_user)) -> dict[str, Any]:
+    return await asyncio.to_thread(lambda: _get_store(user).get_usage_summary())
+
+
+@app.put("/api/budget")
+async def update_budget_api(body: BudgetUpdateBody, user: AuthUser = Depends(get_current_user)) -> dict[str, Any]:
+    def _save():
+        store = _get_store(user)
+        store.save_budget_settings(body.model_dump())
+        return store.get_usage_summary()
+
+    return await asyncio.to_thread(_save)
+
+
+# ---------- Hybrid Self-Enhancing Blueprint Project Factory ----------
+
+class BlueprintFactoryBody(BaseModel):
+    projectName: str = ""
+    idea: str = Field(..., min_length=3, max_length=12000)
+    mode: str = "auto_api"  # "auto_api" | "claude_app_handoff" | "import_blueprint"
+    importedBlueprint: str = ""
+    enhancerModel: str = "Auto-Enhancer"
+    startBuildImmediately: bool = True
+    autoJev: bool = True
+
+
+class BlueprintImportEnhancedBody(BaseModel):
+    enhancedBlueprint: str = Field(..., min_length=10, max_length=32000)
+    startBuildImmediately: bool = True
+    autoJev: bool = True
+
+
+@app.post("/api/blueprints/factory")
+async def launch_blueprint_factory_api(
+    body: BlueprintFactoryBody, user: AuthUser = Depends(get_current_user)
+) -> dict[str, Any]:
+    from hq.blueprint_pipeline import draft_and_enhance_blueprint, execute_blueprint_build
+    from hq.budget import evaluate_budget_guard
+
+    def _run():
+        store = _get_store(user)
+        vault = store.load_vault()
+        budget_snap = store.get_usage_summary()
+        allowed, _, note = evaluate_budget_guard(
+            requested_model="DeepSeek Flash (V4.1)",
+            today_usd=budget_snap["todayUsd"],
+            month_usd=budget_snap["monthUsd"],
+            run_usd=0.0,
+            settings=budget_snap["settings"],
+            vault=vault,
+        )
+        if not allowed:
+            raise HTTPException(status_code=402, detail=note)
+
+        sockets = store.load_sockets()
+        memories = store.list_memories(limit=120)
+        ok, goal_payload, err = draft_and_enhance_blueprint(
+            owner_id=user.uid,
+            project_name=body.projectName,
+            idea=body.idea,
+            mode=body.mode,
+            imported_blueprint=body.importedBlueprint,
+            enhancer_model_choice=body.enhancerModel,
+            sockets=sockets,
+            memories=memories,
+            vault=vault,
+            usage_hook=store.record_usage,
+        )
+        if not ok:
+            raise HTTPException(status_code=400, detail=err or "Blueprint factory failed.")
+
+        saved_goal = store.save_goal(goal_payload)
+
+        if body.startBuildImmediately and body.mode != "claude_app_handoff":
+            mcp_servers = store.list_mcp_servers(include_secrets=True)
+            saved_goal = execute_blueprint_build(
+                owner_id=user.uid,
+                goal=saved_goal,
+                sockets=sockets,
+                memories=memories,
+                mcp_servers=mcp_servers,
+                vault=vault,
+                auto_jev=body.autoJev,
+                on_checkpoint=lambda g: store.save_goal(g, goal_id=g["id"]),
+                memory_hook=store.save_memory,
+                usage_hook=store.record_usage,
+            )
+
+        return {
+            "goal": saved_goal,
+            "goals": store.list_goals(),
+            "budget": store.get_usage_summary(),
+        }
+
+    return await asyncio.to_thread(_run)
+
+
+@app.post("/api/blueprints/{goal_id}/import-enhanced")
+async def import_enhanced_blueprint_api(
+    goal_id: str, body: BlueprintImportEnhancedBody, user: AuthUser = Depends(get_current_user)
+) -> dict[str, Any]:
+    from hq.blueprint_pipeline import execute_blueprint_build, parse_steps_from_blueprint
+    from hq.config import sanitize_slug
+    from hq.tools import get_workspace_root, tool_workspace_write
+
+    def _run():
+        store = _get_store(user)
+        goal = store.get_goal(goal_id)
+        if not goal:
+            raise HTTPException(status_code=404, detail="Blueprint mission not found.")
+        slug = str(goal.get("projectSlug") or sanitize_slug(goal.get("title") or "project"))[:40]
+        root = get_workspace_root(user.uid)
+        tool_workspace_write(root, f"projects/{slug}/BLUEPRINT_ENHANCED.md", body.enhancedBlueprint.strip())
+        steps = parse_steps_from_blueprint(body.enhancedBlueprint.strip(), slug, str(goal.get("objective") or ""))
+        goal["enhancedBlueprint"] = body.enhancedBlueprint.strip()
+        goal["blueprintPath"] = f"projects/{slug}/BLUEPRINT_ENHANCED.md"
+        goal["enhancerModel"] = "Claude App (Owner Handoff)"
+        goal["steps"] = steps
+        goal["status"] = "planned"
+        saved_goal = store.save_goal(goal, goal_id=goal_id)
+
+        if body.startBuildImmediately:
+            saved_goal = execute_blueprint_build(
+                owner_id=user.uid,
+                goal=saved_goal,
+                sockets=store.load_sockets(),
+                memories=store.list_memories(limit=120),
+                mcp_servers=store.list_mcp_servers(include_secrets=True),
+                vault=store.load_vault(),
+                auto_jev=body.autoJev,
+                on_checkpoint=lambda g: store.save_goal(g, goal_id=g["id"]),
+                memory_hook=store.save_memory,
+                usage_hook=store.record_usage,
+            )
+
+        return {
+            "goal": saved_goal,
+            "goals": store.list_goals(),
+            "budget": store.get_usage_summary(),
+        }
+
+    return await asyncio.to_thread(_run)
+
+
+@app.post("/api/blueprints/{goal_id}/build")
+async def execute_blueprint_build_api(goal_id: str, user: AuthUser = Depends(get_current_user)) -> dict[str, Any]:
+    from hq.blueprint_pipeline import execute_blueprint_build
+
+    def _run():
+        store = _get_store(user)
+        goal = store.get_goal(goal_id)
+        if not goal:
+            raise HTTPException(status_code=404, detail="Blueprint mission not found.")
+        updated = execute_blueprint_build(
+            owner_id=user.uid,
+            goal=goal,
+            sockets=store.load_sockets(),
+            memories=store.list_memories(limit=120),
+            mcp_servers=store.list_mcp_servers(include_secrets=True),
+            vault=store.load_vault(),
+            auto_jev=True,
+            on_checkpoint=lambda g: store.save_goal(g, goal_id=g["id"]),
+            memory_hook=store.save_memory,
+            usage_hook=store.record_usage,
+        )
+        return {
+            "goal": updated,
+            "goals": store.list_goals(),
+            "budget": store.get_usage_summary(),
+        }
+
+    return await asyncio.to_thread(_run)
 
 
 # ---------- Static Assets & SPA Fallback ----------

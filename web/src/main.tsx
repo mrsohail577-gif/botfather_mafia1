@@ -2,6 +2,7 @@ import React from 'react';
 import ReactDOM from 'react-dom/client';
 import './styles/theme.css';
 import './styles/editorial.css';
+import './styles/command-center.css';
 import { App } from './App';
 
 if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {

@@ -1,4 +1,4 @@
-export type NavTab = 'chat' | 'sockets' | 'automate' | 'jev' | 'secrets' | 'skills' | 'vault' | 'clone';
+export type NavTab = 'command' | 'missions' | 'brain' | 'vault';
 export type ThemeMode = 'light' | 'dark';
 
 export interface UserProfile {
@@ -234,9 +234,18 @@ export interface GoalStep {
 export interface AgentGoal {
   id: string;
   title: string;
+  projectSlug?: string;
   objective: string;
+  mode?: 'auto_api' | 'claude_app_handoff' | 'import_blueprint' | 'goal' | string;
+  draftBlueprint?: string;
+  enhancedBlueprint?: string;
+  claudeHandoffPrompt?: string;
+  blueprintPath?: string;
   plannerModel?: string;
-  status: 'planned' | 'running' | 'paused_error' | 'completed' | string;
+  enhancerModel?: string;
+  coderModel?: string;
+  estimatedCostUsd?: number;
+  status: 'planned' | 'awaiting_blueprint' | 'running' | 'paused_error' | 'completed' | string;
   steps: GoalStep[];
   finalOutput?: string;
   jevAudits?: JevAuditRecord[];
@@ -267,6 +276,36 @@ export interface LiveCatalogModel {
   bestFor?: string;
 }
 
+export interface BudgetSettings {
+  dailyCapUsd: number;
+  perRunCapUsd: number;
+  monthlyCapUsd: number;
+  autoDowngrade: boolean;
+  blockOverDailyCap: boolean;
+}
+
+export interface UsageLedgerRow {
+  id: string;
+  model: string;
+  kind: string;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  costUsd: number;
+  createdAt: string;
+}
+
+export interface BudgetSummary {
+  settings: BudgetSettings;
+  todayUsd: number;
+  monthUsd: number;
+  todayCalls: number;
+  monthCalls: number;
+  cacheReadTokensMonth: number;
+  deepseekOffPeak: boolean;
+  recent: UsageLedgerRow[];
+}
+
 export interface BootstrapData {
   user: UserProfile;
   models: string[];
@@ -285,6 +324,7 @@ export interface BootstrapData {
   mcpServers?: McpServer[];
   goals?: AgentGoal[];
   skillDrafts?: SkillDraft[];
+  budget?: BudgetSummary;
   liveAgents?: LiveAgentSnapshot;
   latestMission?: MissionRecord | null;
 }

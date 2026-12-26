@@ -657,8 +657,17 @@ class HQStore:
         doc_data = {
             "ownerId": self.owner_id,
             "title": str(goal_data.get("title") or goal_data.get("objective") or "Goal").strip()[:140],
+            "projectSlug": str(goal_data.get("projectSlug") or "")[:48],
             "objective": str(goal_data.get("objective") or "").strip()[:8000],
+            "mode": str(goal_data.get("mode") or "goal")[:32],
+            "draftBlueprint": str(goal_data.get("draftBlueprint") or "")[:32000],
+            "enhancedBlueprint": str(goal_data.get("enhancedBlueprint") or "")[:32000],
+            "claudeHandoffPrompt": str(goal_data.get("claudeHandoffPrompt") or "")[:16000],
+            "blueprintPath": str(goal_data.get("blueprintPath") or "")[:200],
             "plannerModel": str(goal_data.get("plannerModel") or ""),
+            "enhancerModel": str(goal_data.get("enhancerModel") or ""),
+            "coderModel": str(goal_data.get("coderModel") or ""),
+            "estimatedCostUsd": round(float(goal_data.get("estimatedCostUsd") or 0.0), 6),
             "status": str(goal_data.get("status") or "planned"),
             "steps": goal_data.get("steps") if isinstance(goal_data.get("steps"), list) else [],
             "finalOutput": str(goal_data.get("finalOutput") or ""),
@@ -674,6 +683,86 @@ class HQStore:
         snap = ref.get()
         if snap.exists and (snap.to_dict() or {}).get("ownerId") == self.owner_id:
             ref.delete()
+
+    # ---------- Budget Spend Shield & Usage Ledger ----------
+
+    def load_budget_settings(self) -> dict[str, Any]:
+        from hq.budget import normalize_budget_settings
+
+        doc = self.db.collection("budget_settings").document(self.owner_id).get()
+        if not doc.exists:
+            return normalize_budget_settings(None)
+        data = doc.to_dict() or {}
+        if data.get("ownerId") != self.owner_id:
+            return normalize_budget_settings(None)
+        return normalize_budget_settings(data)
+
+    def save_budget_settings(self, raw: dict[str, Any]) -> dict[str, Any]:
+        from hq.budget import normalize_budget_settings
+
+        norm = normalize_budget_settings(raw)
+        self.db.collection("budget_settings").document(self.owner_id).set(
+            {**norm, "ownerId": self.owner_id, "updatedAt": utc_now_iso()}
+        )
+        return norm
+
+    def record_usage(self, entry: dict[str, Any]) -> dict[str, Any]:
+        now = utc_now_iso()
+        doc_id = uuid.uuid4().hex
+        doc_data = {
+            "ownerId": self.owner_id,
+            "model": str(entry.get("model") or "")[:120],
+            "kind": str(entry.get("kind") or "chat")[:40],
+            "inputTokens": int(entry.get("inputTokens") or 0),
+            "outputTokens": int(entry.get("outputTokens") or 0),
+            "cacheReadTokens": int(entry.get("cacheReadTokens") or 0),
+            "costUsd": round(float(entry.get("costUsd") or 0.0), 6),
+            "day": now[:10],
+            "month": now[:7],
+            "createdAt": now,
+        }
+        self.db.collection("usage_ledger").document(doc_id).set(doc_data)
+        return {**doc_data, "id": doc_id}
+
+    def get_usage_summary(self) -> dict[str, Any]:
+        from hq.budget import is_deepseek_off_peak
+
+        now = utc_now_iso()
+        today = now[:10]
+        month = now[:7]
+        settings = self.load_budget_settings()
+        query = self.db.collection("usage_ledger").where(
+            filter=FieldFilter("ownerId", "==", self.owner_id)
+        )
+        today_usd = 0.0
+        month_usd = 0.0
+        today_calls = 0
+        month_calls = 0
+        cache_saved_tokens = 0
+        recent: list[dict[str, Any]] = []
+        for snap in query.stream():
+            row = snap.to_dict() or {}
+            row["id"] = snap.id
+            if row.get("month") == month:
+                cost = float(row.get("costUsd") or 0.0)
+                month_usd += cost
+                month_calls += 1
+                cache_saved_tokens += int(row.get("cacheReadTokens") or 0)
+                if row.get("day") == today:
+                    today_usd += cost
+                    today_calls += 1
+                recent.append(row)
+        recent.sort(key=lambda x: str(x.get("createdAt") or ""), reverse=True)
+        return {
+            "settings": settings,
+            "todayUsd": round(today_usd, 5),
+            "monthUsd": round(month_usd, 5),
+            "todayCalls": today_calls,
+            "monthCalls": month_calls,
+            "cacheReadTokensMonth": cache_saved_tokens,
+            "deepseekOffPeak": is_deepseek_off_peak(),
+            "recent": recent[:20],
+        }
 
     # ---------- Self-Learning Skill Drafts ----------
 

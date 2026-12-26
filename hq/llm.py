@@ -100,6 +100,10 @@ class WorkerResult:
     model: str
     error: str = ""
     reasoning: str = ""
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cache_read_tokens: int = 0
+    cost_usd: float = 0.0
 
 
 def _trim_history(history: list[dict[str, Any]] | None) -> list[dict[str, str]]:
@@ -154,11 +158,10 @@ def select_auto_route_model(prompt: str, vault: dict[str, Any]) -> str:
         ]
     elif is_reasoning:
         preference = [
-            "DeepSeek V4 Pro",
+            "DeepSeek Flash (V4.1)",
             "Gemini 4 Neon",
             "Claude Sonnet 5.6",
             "OpenAI GPT-6.2 Sol",
-            "DeepSeek Flash (V4.1)",
             "Gemini 3.8 Flash",
             "OpenRouter: Kimi K3.2 Flash",
             "OpenRouter: Auto (Smart Router)",
@@ -197,7 +200,7 @@ def _call_openai_compat(
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
     max_tokens: int | None = None,
     use_max_completion_tokens: bool = False,
-) -> tuple[str, str]:
+) -> tuple[str, str, int, int, int]:
     ok_url, valid_url = validate_http_url(base_url)
     if not ok_url:
         raise ValueError(valid_url)
@@ -221,7 +224,15 @@ def _call_openai_compat(
         content = reasoning
     if not content:
         raise RuntimeError("Provider returned an empty response.")
-    return content, reasoning
+
+    usage = getattr(resp, "usage", None)
+    in_tok = int(getattr(usage, "prompt_tokens", 0) or 0) if usage else 0
+    out_tok = int(getattr(usage, "completion_tokens", 0) or 0) if usage else 0
+    cache_tok = int(getattr(usage, "prompt_cache_hit_tokens", 0) or 0) if usage else 0
+    if not cache_tok and usage is not None:
+        details = getattr(usage, "prompt_tokens_details", None)
+        cache_tok = int(getattr(details, "cached_tokens", 0) or 0) if details else 0
+    return content, reasoning, in_tok, out_tok, cache_tok
 
 
 def _call_gemini(
@@ -232,7 +243,7 @@ def _call_gemini(
     messages: list[dict[str, str]],
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
     max_tokens: int | None = None,
-) -> str:
+) -> tuple[str, int, int, int]:
     client = genai.Client(
         api_key=api_key,
         http_options=genai_types.HttpOptions(timeout=int(timeout * 1000)),
@@ -258,7 +269,12 @@ def _call_gemini(
     text = (getattr(resp, "text", None) or "").strip()
     if not text:
         raise RuntimeError("Gemini returned an empty or safety-filtered response.")
-    return text
+
+    um = getattr(resp, "usage_metadata", None)
+    in_tok = int(getattr(um, "prompt_token_count", 0) or 0) if um else 0
+    out_tok = int(getattr(um, "candidates_token_count", 0) or 0) if um else 0
+    cache_tok = int(getattr(um, "cached_content_token_count", 0) or 0) if um else 0
+    return text, in_tok, out_tok, cache_tok
 
 
 def _call_claude(
@@ -269,17 +285,43 @@ def _call_claude(
     messages: list[dict[str, str]],
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
     max_tokens: int = 4096,
-) -> str:
+) -> tuple[str, int, int, int]:
+    """Call Anthropic Messages API with ephemeral Prompt Caching enabled (up to 90% input savings)."""
     headers = {
         "x-api-key": api_key,
         "anthropic-version": "2023-06-01",
         "content-type": "application/json",
     }
-    body = {
+    # Apply ephemeral cache_control to system prompt & penultimate turn for multi-turn cost protection
+    cached_messages: list[dict[str, Any]] = []
+    for idx, m in enumerate(messages):
+        if idx == len(messages) - 2 and len(messages) >= 3:
+            cached_messages.append(
+                {
+                    "role": m["role"],
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": m["content"],
+                            "cache_control": {"type": "ephemeral"},
+                        }
+                    ],
+                }
+            )
+        else:
+            cached_messages.append({"role": m["role"], "content": m["content"]})
+
+    body: dict[str, Any] = {
         "model": model_id,
         "max_tokens": max_tokens,
-        "system": system_prompt,
-        "messages": messages,
+        "system": [
+            {
+                "type": "text",
+                "text": system_prompt,
+                "cache_control": {"type": "ephemeral"},
+            }
+        ],
+        "messages": cached_messages,
     }
     with httpx.Client(timeout=timeout) as client:
         resp = client.post("https://api.anthropic.com/v1/messages", headers=headers, json=body)
@@ -296,7 +338,12 @@ def _call_claude(
     joined = "\n".join(t for t in texts if t).strip()
     if not joined:
         raise RuntimeError("Claude returned no text blocks.")
-    return joined
+
+    usage = data.get("usage") or {}
+    in_tok = int(usage.get("input_tokens") or 0) + int(usage.get("cache_read_input_tokens") or 0)
+    out_tok = int(usage.get("output_tokens") or 0)
+    cache_tok = int(usage.get("cache_read_input_tokens") or 0)
+    return joined, in_tok, out_tok, cache_tok
 
 
 def call_worker(
@@ -309,7 +356,9 @@ def call_worker(
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
     max_tokens: int | None = None,
 ) -> WorkerResult:
-    """Invoke a configured worker model safely with multi-turn context and timeouts."""
+    """Invoke a configured worker model safely with multi-turn context, timeouts, and exact token/cost accounting."""
+    from hq.budget import estimate_call_cost_usd
+
     resolved_label = normalize_model_label(model_label, default=model_label)
     msgs = _trim_history(history)
     if not msgs or msgs[-1]["role"] != "user" or msgs[-1]["content"] != user_prompt:
@@ -326,7 +375,7 @@ def call_worker(
                 return WorkerResult(False, "", resolved_label, error=f"Missing API key for {name} in Master Vault.")
             if not base_url or not model_id:
                 return WorkerResult(False, "", resolved_label, error=f"Incomplete Base URL or Model ID for {name}.")
-            content, reasoning = _call_openai_compat(
+            content, reasoning, in_t, out_t, c_t = _call_openai_compat(
                 base_url=base_url,
                 api_key=key,
                 model_id=model_id,
@@ -335,7 +384,16 @@ def call_worker(
                 timeout=timeout,
                 max_tokens=max_tokens,
             )
-            return WorkerResult(True, content, resolved_label, reasoning=reasoning)
+            return WorkerResult(
+                True,
+                content,
+                resolved_label,
+                reasoning=reasoning,
+                input_tokens=in_t,
+                output_tokens=out_t,
+                cache_read_tokens=c_t,
+                cost_usd=0.0,
+            )
 
         if resolved_label.startswith("OpenRouter:"):
             key = vault.get("OPENROUTER_API_KEY", "").strip()
@@ -344,7 +402,7 @@ def call_worker(
             model_id = OPENROUTER_MODEL_IDS.get(resolved_label) or resolved_label.split(":", 1)[1].strip()
             if not model_id:
                 model_id = "openrouter/auto"
-            content, reasoning = _call_openai_compat(
+            content, reasoning, in_t, out_t, c_t = _call_openai_compat(
                 base_url="https://openrouter.ai/api/v1",
                 api_key=key,
                 model_id=model_id,
@@ -353,7 +411,17 @@ def call_worker(
                 timeout=timeout,
                 max_tokens=max_tokens,
             )
-            return WorkerResult(True, content, resolved_label, reasoning=reasoning)
+            cost = estimate_call_cost_usd(resolved_label, input_tokens=in_t, output_tokens=out_t, cache_read_tokens=c_t)
+            return WorkerResult(
+                True,
+                content,
+                resolved_label,
+                reasoning=reasoning,
+                input_tokens=in_t,
+                output_tokens=out_t,
+                cache_read_tokens=c_t,
+                cost_usd=cost,
+            )
 
         if "DeepSeek" in resolved_label:
             key = vault.get("DEEPSEEK_API_KEY", "").strip()
@@ -363,7 +431,7 @@ def call_worker(
                 resolved_label,
                 "deepseek-v4-pro" if "Pro" in resolved_label else "deepseek-flash",
             )
-            content, reasoning = _call_openai_compat(
+            content, reasoning, in_t, out_t, c_t = _call_openai_compat(
                 base_url="https://api.deepseek.com",
                 api_key=key,
                 model_id=model_id,
@@ -372,14 +440,24 @@ def call_worker(
                 timeout=timeout,
                 max_tokens=max_tokens,
             )
-            return WorkerResult(True, content, resolved_label, reasoning=reasoning)
+            cost = estimate_call_cost_usd(resolved_label, input_tokens=in_t, output_tokens=out_t, cache_read_tokens=c_t)
+            return WorkerResult(
+                True,
+                content,
+                resolved_label,
+                reasoning=reasoning,
+                input_tokens=in_t,
+                output_tokens=out_t,
+                cache_read_tokens=c_t,
+                cost_usd=cost,
+            )
 
         if "Gemini" in resolved_label:
             key = vault.get("GEMINI_API_KEY", "").strip()
             if not key:
                 return WorkerResult(False, "", resolved_label, error="Missing Gemini API key in Master Vault.")
             model_id = GEMINI_MODEL_IDS.get(resolved_label, "gemini-3.5-flash-lite")
-            content = _call_gemini(
+            content, in_t, out_t, c_t = _call_gemini(
                 api_key=key,
                 model_id=model_id,
                 system_prompt=system_prompt,
@@ -387,14 +465,23 @@ def call_worker(
                 timeout=timeout,
                 max_tokens=max_tokens,
             )
-            return WorkerResult(True, content, resolved_label)
+            cost = estimate_call_cost_usd(resolved_label, input_tokens=in_t, output_tokens=out_t, cache_read_tokens=c_t)
+            return WorkerResult(
+                True,
+                content,
+                resolved_label,
+                input_tokens=in_t,
+                output_tokens=out_t,
+                cache_read_tokens=c_t,
+                cost_usd=cost,
+            )
 
         if "OpenAI" in resolved_label:
             key = vault.get("OPENAI_API_KEY", "").strip()
             if not key:
                 return WorkerResult(False, "", resolved_label, error="Missing OpenAI API key in Master Vault.")
             model_id = OPENAI_MODEL_IDS.get(resolved_label, "gpt-6-luna")
-            content, _ = _call_openai_compat(
+            content, _, in_t, out_t, c_t = _call_openai_compat(
                 base_url="https://api.openai.com/v1",
                 api_key=key,
                 model_id=model_id,
@@ -404,14 +491,23 @@ def call_worker(
                 max_tokens=max_tokens,
                 use_max_completion_tokens=True,
             )
-            return WorkerResult(True, content, resolved_label)
+            cost = estimate_call_cost_usd(resolved_label, input_tokens=in_t, output_tokens=out_t, cache_read_tokens=c_t)
+            return WorkerResult(
+                True,
+                content,
+                resolved_label,
+                input_tokens=in_t,
+                output_tokens=out_t,
+                cache_read_tokens=c_t,
+                cost_usd=cost,
+            )
 
         if "Claude" in resolved_label:
             key = vault.get("CLAUDE_API_KEY", "").strip()
             if not key:
                 return WorkerResult(False, "", resolved_label, error="Missing Claude API key in Master Vault.")
             model_id = CLAUDE_MODEL_IDS.get(resolved_label, "claude-sonnet-5-6")
-            content = _call_claude(
+            content, in_t, out_t, c_t = _call_claude(
                 api_key=key,
                 model_id=model_id,
                 system_prompt=system_prompt,
@@ -419,7 +515,16 @@ def call_worker(
                 timeout=timeout,
                 max_tokens=max_tokens or 4096,
             )
-            return WorkerResult(True, content, resolved_label)
+            cost = estimate_call_cost_usd(resolved_label, input_tokens=in_t, output_tokens=out_t, cache_read_tokens=c_t)
+            return WorkerResult(
+                True,
+                content,
+                resolved_label,
+                input_tokens=in_t,
+                output_tokens=out_t,
+                cache_read_tokens=c_t,
+                cost_usd=cost,
+            )
 
         return WorkerResult(False, "", resolved_label, error=f"Unsupported model selection: {resolved_label}")
 

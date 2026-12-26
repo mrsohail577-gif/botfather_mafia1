@@ -58,7 +58,7 @@ class HQCoreTests(unittest.TestCase):
 
         with_deepseek = normalize_vault({"DEEPSEEK_API_KEY": "ds-123", "GEMINI_API_KEY": "gm-123"})
         self.assertEqual(select_auto_route_model("Fix this python script", with_deepseek), "DeepSeek Flash (V4.1)")
-        self.assertEqual(select_auto_route_model("Analyze the architecture strategy", with_deepseek), "DeepSeek V4 Pro")
+        self.assertEqual(select_auto_route_model("Analyze the architecture strategy", with_deepseek), "DeepSeek Flash (V4.1)")
         self.assertEqual(select_auto_route_model("Summarize meeting notes", with_deepseek), "Gemini 3.5 Flash-Lite")
 
     def test_jev_verdict_parser(self) -> None:
@@ -301,6 +301,115 @@ class HQCoreTests(unittest.TestCase):
         client = TestClient(api.app)
         self.assertEqual(client.get("/api/clone/train-script").status_code, 401)
         self.assertEqual(client.get("/api/clone/mesh-script").status_code, 401)
+
+    def test_budget_shield_blueprint_pipeline_and_compaction(self) -> None:
+        from datetime import datetime, timezone
+        from fastapi.testclient import TestClient
+        import api
+        from hq.agent import _compact_working_messages
+        from hq.blueprint_pipeline import build_claude_app_handoff_prompt, parse_steps_from_blueprint
+        from hq.budget import (
+            DEFAULT_BUDGET_SETTINGS,
+            estimate_call_cost_usd,
+            evaluate_budget_guard,
+            is_deepseek_off_peak,
+        )
+
+        # UK DeepSeek off-peak windows: weekday 07:00 UTC is peak; 14:00 UTC & Saturday are off-peak (50% off)
+        peak_dt = datetime(2026, 12, 23, 7, 30, tzinfo=timezone.utc)  # Wednesday 07:30 UTC
+        offpeak_dt = datetime(2026, 12, 23, 14, 0, tzinfo=timezone.utc)  # Wednesday 14:00 UTC
+        weekend_dt = datetime(2026, 12, 26, 8, 0, tzinfo=timezone.utc)  # Saturday 08:00 UTC
+        self.assertFalse(is_deepseek_off_peak(peak_dt))
+        self.assertTrue(is_deepseek_off_peak(offpeak_dt))
+        self.assertTrue(is_deepseek_off_peak(weekend_dt))
+
+        cost_peak = estimate_call_cost_usd(
+            "DeepSeek Flash (V4.1)", input_tokens=1_000_000, output_tokens=0, dt=peak_dt
+        )
+        cost_offpeak = estimate_call_cost_usd(
+            "DeepSeek Flash (V4.1)", input_tokens=1_000_000, output_tokens=0, dt=offpeak_dt
+        )
+        self.assertAlmostEqual(cost_peak, 0.30, places=4)
+        self.assertAlmostEqual(cost_offpeak, 0.15, places=4)
+
+        # Anthropic 90% cached input discount
+        cost_claude_uncached = estimate_call_cost_usd(
+            "Claude Sonnet 5.6", input_tokens=1_000_000, output_tokens=0, cache_read_tokens=0
+        )
+        cost_claude_cached = estimate_call_cost_usd(
+            "Claude Sonnet 5.6", input_tokens=1_000_000, output_tokens=0, cache_read_tokens=1_000_000
+        )
+        self.assertAlmostEqual(cost_claude_uncached, 2.00, places=4)
+        self.assertAlmostEqual(cost_claude_cached, 0.20, places=4)
+
+        # Spend Shield hard block when daily cap exceeded (no OpenRouter Free fallback configured)
+        ds_vault = normalize_vault({"DEEPSEEK_API_KEY": "ds-123", "ANTHROPIC_API_KEY": "sk-ant-123"})
+        allowed, eff_model, note = evaluate_budget_guard(
+            requested_model="Claude Sonnet 5.6",
+            today_usd=2.05,
+            month_usd=2.05,
+            run_usd=0.0,
+            settings=DEFAULT_BUDGET_SETTINGS,
+            vault=ds_vault,
+        )
+        self.assertFalse(allowed)
+        self.assertIn("Spend Shield", note)
+
+        # Free Router bypasses paid spend cap
+        or_vault = normalize_vault({"OPENROUTER_API_KEY": "sk-or-123"})
+        ok_free, m_free, _ = evaluate_budget_guard(
+            requested_model="OpenRouter: Free Router ($0)",
+            today_usd=9.99,
+            month_usd=9.99,
+            run_usd=0.0,
+            settings=DEFAULT_BUDGET_SETTINGS,
+            vault=or_vault,
+        )
+        self.assertTrue(ok_free)
+        self.assertEqual(m_free, "OpenRouter: Free Router ($0)")
+
+        # Blueprint step parser & Claude App handoff prompt
+        handoff = build_claude_app_handoff_prompt("Habit Coach", "Track daily habits", "# Draft")
+        self.assertIn("Habit Coach", handoff)
+        self.assertIn("DeepSeek V4.1", handoff)
+
+        bp_json = '```json\n{"steps":[{"title":"Setup DB","socketId":"coder","instruction":"Create schema"}]}\n```'
+        parsed_steps = parse_steps_from_blueprint(bp_json, "habit_coach", "Track habits")
+        self.assertEqual(len(parsed_steps), 1)
+        self.assertEqual(parsed_steps[0]["title"], "Setup DB")
+
+        fallback_steps = parse_steps_from_blueprint("Plain prose without json", "habit_coach", "Track habits")
+        self.assertEqual(len(fallback_steps), 3)
+        self.assertIn("projects/habit_coach/", fallback_steps[0]["instruction"])
+
+        # Rolling tool-output compaction trims older TOOL_RESULT payloads while keeping recent ones full
+        long_payload = "TOOL_RESULT workspace_read\n" + ("X" * 1200)
+        recent_payload = "TOOL_RESULT workspace_read\n" + ("Y" * 1200)
+        msgs = [
+            {"role": "user", "content": long_payload},
+            {"role": "assistant", "content": "step 1"},
+            {"role": "user", "content": "keep going"},
+            {"role": "assistant", "content": "step 2"},
+            {"role": "user", "content": recent_payload},
+            {"role": "assistant", "content": "step 3"},
+        ]
+        compacted = _compact_working_messages(msgs)
+        self.assertIn("earlier tool output compacted", compacted[0]["content"])
+        self.assertEqual(compacted[4]["content"], recent_payload)
+
+        # Single-user auth enforced on new Budget & Blueprint Factory endpoints
+        client = TestClient(api.app)
+        self.assertEqual(client.get("/api/budget").status_code, 401)
+        self.assertEqual(client.put("/api/budget", json={"dailyCapUsd": 3.0}).status_code, 401)
+        self.assertEqual(
+            client.post("/api/blueprints/factory", json={"projectName": "Demo", "idea": "Build demo"}).status_code,
+            401,
+        )
+        self.assertEqual(
+            client.post("/api/blueprints/g1/import-enhanced", json={"enhancedBlueprint": "# Plan"}).status_code,
+            401,
+        )
+        self.assertEqual(client.post("/api/blueprints/g1/build").status_code, 401)
 
 
 if __name__ == "__main__":
