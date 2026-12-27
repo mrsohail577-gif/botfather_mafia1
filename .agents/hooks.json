@@ -1,0 +1,181 @@
+{
+  "gsd-check-update": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "bash \"$HOME/mrsohail577-gif/botfather_mafia1/.agents/hooks/gsd-node-runner.sh\" \"/opt/nvm/versions/node/v22.23.5/bin/node\" \"$HOME/mrsohail577-gif/botfather_mafia1/.agents/hooks/gsd-antigravity-adapter.js\" SessionStart gsd-check-update.js"
+      }
+    ]
+  },
+  "gsd-path-export": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "bash \"$HOME/mrsohail577-gif/botfather_mafia1/.agents/hooks/gsd-node-runner.sh\" \"/opt/nvm/versions/node/v22.23.5/bin/node\" \"$HOME/mrsohail577-gif/botfather_mafia1/.agents/hooks/gsd-antigravity-adapter.js\" SessionStart gsd-path-export.js",
+        "timeout": 5
+      }
+    ]
+  },
+  "gsd-prompt-guard": {
+    "PreToolUse": [
+      {
+        "matcher": "^(?:write_file|edit_file)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$HOME/mrsohail577-gif/botfather_mafia1/.agents/hooks/gsd-node-runner.sh\" \"/opt/nvm/versions/node/v22.23.5/bin/node\" \"$HOME/mrsohail577-gif/botfather_mafia1/.agents/hooks/gsd-antigravity-adapter.js\" PreToolUse gsd-prompt-guard.js --blocking",
+            "timeout": 120
+          }
+        ]
+      }
+    ]
+  },
+  "gsd-read-guard": {
+    "PreToolUse": [
+      {
+        "matcher": "^(?:write_file|edit_file)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$HOME/mrsohail577-gif/botfather_mafia1/.agents/hooks/gsd-node-runner.sh\" \"/opt/nvm/versions/node/v22.23.5/bin/node\" \"$HOME/mrsohail577-gif/botfather_mafia1/.agents/hooks/gsd-antigravity-adapter.js\" PreToolUse gsd-read-guard.js",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  },
+  "gsd-read-injection-scanner": {
+    "PostToolUse": [
+      {
+        "matcher": "^(?:read_file)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$HOME/mrsohail577-gif/botfather_mafia1/.agents/hooks/gsd-node-runner.sh\" \"/opt/nvm/versions/node/v22.23.5/bin/node\" \"$HOME/mrsohail577-gif/botfather_mafia1/.agents/hooks/gsd-antigravity-adapter.js\" PostToolUse gsd-read-injection-scanner.js",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  },
+  "gsd-workflow-guard": {
+    "PreToolUse": [
+      {
+        "matcher": "^(?:run_command|edit_file|write_file)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$HOME/mrsohail577-gif/botfather_mafia1/.agents/hooks/gsd-node-runner.sh\" \"/opt/nvm/versions/node/v22.23.5/bin/node\" \"$HOME/mrsohail577-gif/botfather_mafia1/.agents/hooks/gsd-antigravity-adapter.js\" PreToolUse gsd-workflow-guard.js --blocking",
+            "timeout": 120
+          }
+        ]
+      }
+    ]
+  },
+  "gsd-worktree-path-guard": {
+    "PreToolUse": [
+      {
+        "matcher": "^(?:write_file|edit_file)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$HOME/mrsohail577-gif/botfather_mafia1/.agents/hooks/gsd-node-runner.sh\" \"/opt/nvm/versions/node/v22.23.5/bin/node\" \"$HOME/mrsohail577-gif/botfather_mafia1/.agents/hooks/gsd-antigravity-adapter.js\" PreToolUse gsd-worktree-path-guard.js --blocking",
+            "timeout": 120
+          }
+        ]
+      }
+    ]
+  },
+  "gsd-agent-isolation-guard": {
+    "PreToolUse": [
+      {
+        "matcher": "^(?:invoke_subagent)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$HOME/mrsohail577-gif/botfather_mafia1/.agents/hooks/gsd-node-runner.sh\" \"/opt/nvm/versions/node/v22.23.5/bin/node\" \"$HOME/mrsohail577-gif/botfather_mafia1/.agents/hooks/gsd-antigravity-adapter.js\" PreToolUse gsd-agent-isolation-guard.js --blocking",
+            "timeout": 120
+          }
+        ]
+      }
+    ]
+  },
+  "gsd-write-guard": {
+    "PreToolUse": [
+      {
+        "matcher": "^(?:write_file)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$HOME/mrsohail577-gif/botfather_mafia1/.agents/hooks/gsd-node-runner.sh\" \"/opt/nvm/versions/node/v22.23.5/bin/node\" \"$HOME/mrsohail577-gif/botfather_mafia1/.agents/hooks/gsd-antigravity-adapter.js\" PreToolUse gsd-write-guard.js --blocking",
+            "timeout": 120
+          }
+        ]
+      }
+    ]
+  },
+  "gsd-secret-read-guard": {
+    "PreToolUse": [
+      {
+        "matcher": "^(?:read_file|run_command)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$HOME/mrsohail577-gif/botfather_mafia1/.agents/hooks/gsd-node-runner.sh\" \"/opt/nvm/versions/node/v22.23.5/bin/node\" \"$HOME/mrsohail577-gif/botfather_mafia1/.agents/hooks/gsd-antigravity-adapter.js\" PreToolUse gsd-secret-read-guard.js --blocking",
+            "timeout": 120
+          }
+        ]
+      }
+    ]
+  },
+  "gsd-validate-commit": {
+    "PreToolUse": [
+      {
+        "matcher": "^(?:run_command)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$HOME/mrsohail577-gif/botfather_mafia1/.agents/hooks/gsd-node-runner.sh\" \"/opt/nvm/versions/node/v22.23.5/bin/node\" \"$HOME/mrsohail577-gif/botfather_mafia1/.agents/hooks/gsd-antigravity-adapter.js\" PreToolUse gsd-validate-commit.sh --blocking",
+            "timeout": 120
+          }
+        ]
+      }
+    ]
+  },
+  "gsd-graphify-update": {
+    "PostToolUse": [
+      {
+        "matcher": "^(?:run_command)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$HOME/mrsohail577-gif/botfather_mafia1/.agents/hooks/gsd-node-runner.sh\" \"/opt/nvm/versions/node/v22.23.5/bin/node\" \"$HOME/mrsohail577-gif/botfather_mafia1/.agents/hooks/gsd-antigravity-adapter.js\" PostToolUse gsd-graphify-update.sh",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  },
+  "gsd-session-state": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "bash \"$HOME/mrsohail577-gif/botfather_mafia1/.agents/hooks/gsd-node-runner.sh\" \"/opt/nvm/versions/node/v22.23.5/bin/node\" \"$HOME/mrsohail577-gif/botfather_mafia1/.agents/hooks/gsd-antigravity-adapter.js\" SessionStart gsd-session-state.sh"
+      }
+    ]
+  },
+  "gsd-phase-boundary": {
+    "PostToolUse": [
+      {
+        "matcher": "^(?:write_file|edit_file)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$HOME/mrsohail577-gif/botfather_mafia1/.agents/hooks/gsd-node-runner.sh\" \"/opt/nvm/versions/node/v22.23.5/bin/node\" \"$HOME/mrsohail577-gif/botfather_mafia1/.agents/hooks/gsd-antigravity-adapter.js\" PostToolUse gsd-phase-boundary.sh",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}

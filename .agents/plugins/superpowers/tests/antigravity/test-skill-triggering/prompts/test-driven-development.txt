@@ -1,0 +1,6 @@
+The design is settled and approved, so no more design work is needed. Add an isValidEmail(str) function to src/email.js that returns true only when:
+- there's an @ symbol
+- there's at least one character before the @
+- the domain part contains a dot
+
+Please write it now.

@@ -1,0 +1,10 @@
+{
+  "permissions": {
+    "allow": [
+      "read_file(~/mrsohail577-gif/botfather_mafia1/.agents/gsd-core/*)",
+      "read_file(~/mrsohail577-gif/botfather_mafia1/.agents/agents/gsd-*)",
+      "read_file(~/mrsohail577-gif/botfather_mafia1/.agents/skills/gsd-*)",
+      "command(node ~/mrsohail577-gif/botfather_mafia1/.agents/hooks/*)"
+    ]
+  }
+}
