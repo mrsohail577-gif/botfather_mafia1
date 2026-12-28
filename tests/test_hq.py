@@ -471,6 +471,28 @@ class HQCoreTests(unittest.TestCase):
         for expected_id in ("ceo", "planner", "coder", "eng_2", "ops_cron", "ops_mcp", "jev"):
             self.assertIn(expected_id, emp_ids)
 
+    def test_live_company_map_api_and_rehearsal_auth(self) -> None:
+        from fastapi.testclient import TestClient
+        import api
+        from hq.org_map import clear_highway_packets, record_highway_packet
+
+        client = TestClient(api.app)
+        self.assertEqual(client.post("/api/agents/rehearse", json={"scenario": "full_cycle"}).status_code, 401)
+
+        clear_highway_packets("test-owner-map")
+        record_highway_packet(
+            "test-owner-map",
+            from_node="jev",
+            to_node="coder",
+            lane="red",
+            kind="jev_fail",
+            label="Contrast fix needed",
+        )
+        snap = api._build_live_summary("test-owner-map")
+        self.assertIn("companyMap", snap)
+        self.assertEqual(len(snap["companyMap"]["rooms"]), 6)
+        self.assertGreaterEqual(snap["companyMap"]["redCount"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()
