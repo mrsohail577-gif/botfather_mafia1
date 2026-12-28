@@ -493,6 +493,315 @@ class HQCoreTests(unittest.TestCase):
         self.assertEqual(len(snap["companyMap"]["rooms"]), 6)
         self.assertGreaterEqual(snap["companyMap"]["redCount"], 1)
 
+    def test_final_fix_stuck_phases_reset_on_spend_shield_approval_and_mission_failure(self) -> None:
+        from dataclasses import asdict
+        from unittest.mock import patch
+        from fastapi.testclient import TestClient
+        import api
+        from hq.agent import ExecutionOutcome, PendingApproval
+        from hq.auth import AuthUser
+        from hq.company import DEFAULT_SOCKETS
+        from hq.org_map import clear_highway_packets, list_highway_packets
+
+        owner = "test-owner-stuck-phases"
+        clear_highway_packets(owner)
+        with api._LIVE_LOCK:
+            api._LIVE_AGENTS.pop(owner, None)
+            api._LIVE_CONTROLS.pop(owner, None)
+            api._OWNER_ORG_CACHE.pop(owner, None)
+
+        fake_user = AuthUser(uid=owner, email="mr.sohail577@gmail.com", name="Founder", picture="")
+        saved_pending: dict[str, dict] = {}
+
+        class _FakeStore:
+            def load_vault(self):
+                return {}
+
+            def list_chat_sessions(self, limit=50):
+                return [{"id": "sess-1", "title": "HQ", "messages": [], "createdAt": "2026-12-28T00:00:00Z"}]
+
+            def list_skills(self):
+                return []
+
+            def load_sockets(self):
+                return [dict(s) for s in DEFAULT_SOCKETS]
+
+            def save_chat_session(self, *args, **kwargs):
+                return {"id": "sess-1", "title": "HQ", "messages": kwargs.get("messages", [])}
+
+            def get_usage_summary(self):
+                return {"todayUsd": 99.0, "monthUsd": 99.0, "settings": {"dailyCapUsd": 1.0, "monthlyCapUsd": 5.0}}
+
+            def list_memories(self, limit=120):
+                return []
+
+            def list_mcp_servers(self, include_secrets=False):
+                return []
+
+            def save_memory(self, *args, **kwargs):
+                return {}
+
+            def record_usage(self, *args, **kwargs):
+                return {}
+
+            def save_pending_approval(self, payload):
+                saved_pending["apr-1"] = dict(payload)
+                return "apr-1"
+
+            def consume_pending_approval(self, approval_id, status):
+                return saved_pending.pop(approval_id, None)
+
+            def add_audit_log(self, *args, **kwargs):
+                return {}
+
+            def get_clone_readiness(self):
+                return {}
+
+        fake_store = _FakeStore()
+        api.app.dependency_overrides[api.get_current_user] = lambda: fake_user
+        try:
+            client = TestClient(api.app)
+            with patch.object(api, "_get_store", return_value=fake_store):
+                # 1) Spend Shield 402 must not leave orchestrator or target socket active
+                with patch("hq.budget.evaluate_budget_guard", return_value=(False, "Auto-Route", "Daily cap hit")):
+                    r402 = client.post(
+                        "/api/chat/execute",
+                        json={"sessionId": "sess-1", "prompt": "Build feature", "socketId": "planner"},
+                    )
+                self.assertEqual(r402.status_code, 402)
+                snap_after_402 = api._build_live_summary(owner)
+                self.assertEqual(snap_after_402["activeCount"], 0)
+
+                # 2) Approval pause + resume must track and reset target socket (`planner`), not leave it stuck
+                pending_obj = PendingApproval(
+                    tool="workspace_write",
+                    args={"path": "a.txt", "content": "hi"},
+                    step=1,
+                    working_messages=[],
+                    trace=[],
+                    system_prompt="sys",
+                    model_label="DeepSeek Flash (V4.1)",
+                    user_order="Write file",
+                    allowed_tools=["workspace_write"],
+                    max_steps=4,
+                    auto_jev=False,
+                    auto_revise=False,
+                    max_revisions=1,
+                )
+
+                def _fake_execute_pause(**kwargs):
+                    kwargs["on_status"]("worker", "awaiting_approval", 65, "Waiting for approval")
+                    return ExecutionOutcome(ok=True, content="", model="DeepSeek Flash (V4.1)", pending_approval=pending_obj)
+
+                with patch("hq.budget.evaluate_budget_guard", return_value=(True, "DeepSeek Flash (V4.1)", "")), patch.object(
+                    api, "execute_order", side_effect=_fake_execute_pause
+                ):
+                    r_pause = client.post(
+                        "/api/chat/execute",
+                        json={"sessionId": "sess-1", "prompt": "Write file", "socketId": "planner"},
+                    )
+                self.assertEqual(r_pause.status_code, 200)
+                self.assertEqual(r_pause.json()["status"], "approval_required")
+                self.assertEqual(saved_pending["apr-1"].get("socket_id"), "planner")
+
+                clear_highway_packets(owner)
+                with patch.object(
+                    api,
+                    "resume_pending_approval",
+                    return_value=ExecutionOutcome(ok=True, content="Done!", model="DeepSeek Flash (V4.1)"),
+                ):
+                    r_approve = client.post(
+                        "/api/chat/approve",
+                        json={"sessionId": "sess-1", "approvalId": "apr-1", "approved": True},
+                    )
+                self.assertEqual(r_approve.status_code, 200)
+                snap_after_approve = r_approve.json()["liveAgents"]
+                self.assertEqual(snap_after_approve["activeCount"], 0)
+                planner_emp = next(e for e in snap_after_approve["companyMap"]["employees"] if e["id"] == "planner")
+                self.assertEqual(planner_emp["phase"], "completed")
+                self.assertGreaterEqual(len(list_highway_packets(owner)), 1)
+
+                # 3) Failed approval resume must also reset orchestrator & socket (activeCount == 0)
+                saved_pending["apr-1"] = {**asdict(pending_obj), "socket_id": "planner"}
+                api._set_agent_state(owner, "orchestrator", phase="awaiting_approval", progress=70, summary="Paused")
+                api._set_agent_state(owner, "planner", phase="awaiting_approval", progress=65, summary="Paused")
+                with patch.object(
+                    api,
+                    "resume_pending_approval",
+                    return_value=ExecutionOutcome(ok=False, content="", model="DeepSeek Flash (V4.1)", error="Boom"),
+                ):
+                    r_fail_approve = client.post(
+                        "/api/chat/approve",
+                        json={"sessionId": "sess-1", "approvalId": "apr-1", "approved": True},
+                    )
+                self.assertEqual(r_fail_approve.status_code, 400)
+                self.assertEqual(api._build_live_summary(owner)["activeCount"], 0)
+
+                # 4) Failed mission launch must reset planner/workers so activeCount == 0
+                def _fake_mission_fail(**kwargs):
+                    kwargs["on_status"]("planner", "thinking", 25, "Planning...", "DeepSeek Flash (V4.1)")
+                    return type("MissionFail", (), {"ok": False, "error": "Planner failed"})()
+
+                with patch.object(api, "run_company_mission", side_effect=_fake_mission_fail):
+                    r_mfail = client.post(
+                        "/api/missions/launch",
+                        json={"sessionId": "sess-1", "mission": "Audit pipeline"},
+                    )
+                self.assertEqual(r_mfail.status_code, 400)
+                self.assertEqual(api._build_live_summary(owner)["activeCount"], 0)
+        finally:
+            api.app.dependency_overrides.pop(api.get_current_user, None)
+
+    def test_final_fix_model_swap_not_shadowed_by_stale_live_model(self) -> None:
+        from unittest.mock import patch
+        from fastapi.testclient import TestClient
+        import api
+        from hq.auth import AuthUser
+        from hq.company import DEFAULT_SOCKETS, normalize_sockets
+        from hq.org_map import build_company_map_snapshot
+
+        owner = "test-owner-model-swap"
+        with api._LIVE_LOCK:
+            api._LIVE_AGENTS.pop(owner, None)
+            api._LIVE_CONTROLS.pop(owner, None)
+            api._OWNER_ORG_CACHE.pop(owner, None)
+
+        sockets = normalize_sockets([dict(s) for s in DEFAULT_SOCKETS])
+        # Simulate completed run with an older runtime model
+        live_agents = [
+            {"id": "coder", "phase": "completed", "progress": 100, "summary": "Done", "model": "Old Model X"},
+        ]
+        # Swap socket model to a new model
+        swapped = [{**s, "model": "Gemini 3.8 Flash"} if s["id"] == "coder" else s for s in sockets]
+        snap = build_company_map_snapshot(owner, sockets=swapped, live_agents=live_agents)
+        coder_emp = next(e for e in snap["employees"] if e["id"] == "coder")
+        self.assertEqual(coder_emp["model"], "Gemini 3.8 Flash")
+
+        # While actively running, runtime model is still preferred
+        running_live = [
+            {"id": "coder", "phase": "running", "progress": 50, "summary": "Running", "model": "Runtime Model Y"},
+        ]
+        snap_running = build_company_map_snapshot(owner, sockets=swapped, live_agents=running_live)
+        coder_running = next(e for e in snap_running["employees"] if e["id"] == "coder")
+        self.assertEqual(coder_running["model"], "Runtime Model Y")
+
+        # Pausing a socket via /api/agents/{id}/control before first run must preserve its configured model
+        api._update_org_cache(owner, sockets=swapped)
+        fake_user = AuthUser(uid=owner, email="mr.sohail577@gmail.com", name="Founder", picture="")
+        api.app.dependency_overrides[api.get_current_user] = lambda: fake_user
+        try:
+            client = TestClient(api.app)
+            r_pause = client.post("/api/agents/coder/control", json={"action": "pause"})
+            self.assertEqual(r_pause.status_code, 200)
+            paused_coder = next(
+                e for e in r_pause.json()["companyMap"]["employees"] if e["id"] == "coder"
+            )
+            self.assertEqual(paused_coder["model"], "Gemini 3.8 Flash")
+        finally:
+            api.app.dependency_overrides.pop(api.get_current_user, None)
+
+    def test_final_fix_automations_and_mcp_sync_org_cache_and_emit_packets(self) -> None:
+        from unittest.mock import patch
+        from fastapi.testclient import TestClient
+        import api
+        from hq.auth import AuthUser
+        from hq.company import DEFAULT_SOCKETS
+        from hq.org_map import clear_highway_packets, list_highway_packets
+
+        owner = "test-owner-ops-sync"
+        clear_highway_packets(owner)
+        with api._LIVE_LOCK:
+            api._LIVE_AGENTS.pop(owner, None)
+            api._OWNER_ORG_CACHE.pop(owner, None)
+
+        autos = [
+            {"id": "auto-1", "name": "Daily Digest", "enabled": True, "socketId": "researcher", "prompt": "Summarize"}
+        ]
+        mcps = [
+            {"id": "mcp-1", "name": "GitHub", "url": "https://example.com/mcp", "authHeader": "Authorization", "enabled": True, "requireApproval": True, "tools": [{"name": "list_prs"}]}
+        ]
+
+        class _OpsStore:
+            def list_automations(self, limit=50):
+                return list(autos)
+
+            def save_automation(self, payload, automation_id=None):
+                return autos[0]
+
+            def delete_automation(self, auto_id):
+                autos.clear()
+
+            def get_automation(self, auto_id):
+                return autos[0] if autos else None
+
+            def load_vault(self):
+                return {}
+
+            def load_sockets(self):
+                return [dict(s) for s in DEFAULT_SOCKETS]
+
+            def list_memories(self, limit=120):
+                return []
+
+            def list_mcp_servers(self, include_secrets=False):
+                return list(mcps)
+
+            def save_mcp_server(self, payload, server_id=None):
+                return mcps[0]
+
+            def delete_mcp_server(self, server_id):
+                mcps.clear()
+
+            def save_memory(self, *args, **kwargs):
+                return {}
+
+            def log_automation_run(self, rec):
+                return {"id": "run-1", **rec}
+
+            def list_automation_runs(self, limit=30):
+                return [{"id": "run-1", "status": "completed"}]
+
+        fake_user = AuthUser(uid=owner, email="mr.sohail577@gmail.com", name="Founder", picture="")
+        api.app.dependency_overrides[api.get_current_user] = lambda: fake_user
+        try:
+            client = TestClient(api.app)
+            with patch.object(api, "_get_store", return_value=_OpsStore()):
+                r_auto = client.post(
+                    "/api/automations",
+                    json={"name": "Daily Digest", "prompt": "Summarize news", "socketId": "researcher"},
+                )
+                self.assertEqual(r_auto.status_code, 200)
+                self.assertEqual(len((api._OWNER_ORG_CACHE.get(owner) or {}).get("automations") or []), 1)
+
+                with patch("hq.automations.execute_automation_run", return_value={"status": "completed", "output": "OK"}):
+                    r_run = client.post("/api/automations/auto-1/run")
+                self.assertEqual(r_run.status_code, 200)
+                self.assertIn("liveAgents", r_run.json())
+                pkts = list_highway_packets(owner)
+                self.assertTrue(any(p["fromNode"] == "ops_cron" or p["toNode"] == "ops_cron" for p in pkts))
+
+                with patch.object(api, "validate_http_url", return_value=(True, "")):
+                    r_mcp = client.post(
+                        "/api/mcp",
+                        json={"name": "GitHub", "url": "https://example.com/mcp"},
+                    )
+                self.assertEqual(r_mcp.status_code, 200)
+                self.assertEqual(len((api._OWNER_ORG_CACHE.get(owner) or {}).get("mcp_servers") or []), 1)
+        finally:
+            api.app.dependency_overrides.pop(api.get_current_user, None)
+
+    def test_final_fix_floorplan_reverse_lane_and_room_anchor_geometry(self) -> None:
+        from pathlib import Path
+
+        src = Path(__file__).resolve().parents[1] / "web" / "src" / "components" / "CompanyFloorplanModal.tsx"
+        text = src.read_text(encoding="utf-8")
+        # Finding 1: reverse dots must animate with cc-dot-rev even when cfg.rev exists (no !useRevPath inversion)
+        self.assertNotIn("!useRevPath", text)
+        self.assertIn("isReverse ? 'cc-dot-rev' : 'cc-dot-fwd'", text)
+        # Finding 4: middle-tier rooms must have minHeight: 212 so bottom wires at y=416 (204+212) stay connected
+        self.assertIn("engineering: { left: 287, top: 204, width: 246, minHeight: 212, maxHeight: 212", text)
+
 
 if __name__ == "__main__":
     unittest.main()
+

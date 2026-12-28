@@ -26,7 +26,7 @@ interface Props {
   memories: PersonalMemory[];
   skills: Skill[];
   skillDrafts: SkillDraft[];
-  onSocketsChange: (sockets: ModelSocket[]) => void;
+  onSocketsChange: (sockets: ModelSocket[], liveAgents?: LiveAgentSnapshot) => void;
   onUseSocketInChat: (socketId: string) => void;
   onMissionComplete: (payload: {
     session: ChatSession;

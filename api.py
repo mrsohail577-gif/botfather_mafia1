@@ -57,6 +57,17 @@ def _update_org_cache(
         entry = _OWNER_ORG_CACHE.setdefault(owner_id, {})
         if sockets is not None:
             entry["sockets"] = list(sockets)
+            roster = _LIVE_AGENTS.get(owner_id)
+            if roster:
+                active_phases = {"running", "thinking", "revising", "auditing", "awaiting_approval"}
+                for sock in sockets:
+                    if not isinstance(sock, dict):
+                        continue
+                    sid = str(sock.get("id") or "")
+                    if sid in roster and roster[sid].get("phase") not in active_phases:
+                        next_model = str(sock.get("model") or "").strip()
+                        if next_model:
+                            roster[sid]["model"] = next_model
         if automations is not None:
             entry["automations"] = list(automations)
         if mcp_servers is not None:
@@ -398,14 +409,18 @@ async def control_live_agent(
         if target is None:
             if resolved_id not in known_ids:
                 raise HTTPException(status_code=404, detail=f"Unknown agent: {agent_id}")
+            matched_sock = next(
+                (s for s in cached_sockets if isinstance(s, dict) and str(s.get("id") or "") == resolved_id),
+                None,
+            )
             target = {
                 "id": resolved_id,
-                "name": resolved_id.replace("_", " ").title(),
-                "role": "Company Specialist",
+                "name": str((matched_sock or {}).get("name") or resolved_id.replace("_", " ").title()),
+                "role": str((matched_sock or {}).get("role") or "Company Specialist"),
                 "phase": "ready",
                 "progress": 0,
                 "summary": "Standing by.",
-                "model": "Auto-Route",
+                "model": str((matched_sock or {}).get("model") or "Auto-Route"),
                 "paused": False,
                 "updatedAt": time.strftime("%H:%M:%S"),
             }
@@ -604,7 +619,10 @@ async def launch_mission(body: MissionLaunchBody, user: AuthUser = Depends(get_c
             label=f"Team Mission: {body.mission.strip()[:80]}",
         )
 
+        touched_sids: set[str] = {"planner"}
+
         def _on_socket_status(sid: str, phase: str, progress: int, summary: str, model_name: str) -> None:
+            touched_sids.add(sid)
             _set_agent_state(
                 user.uid,
                 sid,
@@ -622,18 +640,40 @@ async def launch_mission(body: MissionLaunchBody, user: AuthUser = Depends(get_c
                 label=summary[:120],
             )
 
-        outcome = run_company_mission(
-            owner_id=user.uid,
-            mission=body.mission.strip(),
-            sockets=sockets,
-            selected_socket_ids=body.socketIds or None,
-            vault=vault,
-            auto_jev=body.autoJev,
-            max_revisions=body.maxRevisions,
-            on_status=_on_socket_status,
-            check_control=lambda sid: _pop_control(user.uid, sid),
-        )
+        def _reset_failed_mission_agents(reason: str) -> None:
+            for sid in touched_sids:
+                _set_agent_state(
+                    user.uid,
+                    sid,
+                    phase="idle",
+                    progress=0,
+                    summary=f"Mission stopped: {reason[:90]}",
+                )
+            _set_agent_state(
+                user.uid,
+                "orchestrator",
+                phase="ready",
+                progress=100,
+                summary="Ready for next mission.",
+            )
+
+        try:
+            outcome = run_company_mission(
+                owner_id=user.uid,
+                mission=body.mission.strip(),
+                sockets=sockets,
+                selected_socket_ids=body.socketIds or None,
+                vault=vault,
+                auto_jev=body.autoJev,
+                max_revisions=body.maxRevisions,
+                on_status=_on_socket_status,
+                check_control=lambda sid: _pop_control(user.uid, sid),
+            )
+        except Exception as exc:
+            _reset_failed_mission_agents(str(exc) or "Mission execution error.")
+            raise
         if not outcome.ok:
+            _reset_failed_mission_agents(outcome.error or "Team mission failed.")
             record_highway_packet(
                 user.uid,
                 from_node="ceo",
@@ -917,6 +957,32 @@ async def chat_execute(body: ChatExecuteBody, user: AuthUser = Depends(get_curre
             kind="order",
             label=body.prompt.strip()[:100],
         )
+
+        from hq.budget import evaluate_budget_guard
+        from hq.memory import build_memory_context_block
+
+        budget_snap = store.get_usage_summary()
+        allowed_budget, guarded_model, budget_note = evaluate_budget_guard(
+            requested_model=chosen_model,
+            today_usd=budget_snap["todayUsd"],
+            month_usd=budget_snap["monthUsd"],
+            run_usd=0.0,
+            settings=budget_snap["settings"],
+            vault=vault,
+        )
+        if not allowed_budget:
+            record_highway_packet(
+                user.uid,
+                from_node="ceo",
+                to_node="founder",
+                lane="red",
+                kind="budget_block",
+                label="Spend Shield paused order",
+                detail=budget_note[:180],
+            )
+            raise HTTPException(status_code=402, detail=budget_note)
+        chosen_model = guarded_model
+
         _set_agent_state(
             user.uid,
             "orchestrator",
@@ -945,30 +1011,6 @@ async def chat_execute(body: ChatExecuteBody, user: AuthUser = Depends(get_curre
                 model=JEV_PROVIDER_NAME if target_id == "jev" else chosen_model,
             )
 
-        from hq.budget import evaluate_budget_guard
-        from hq.memory import build_memory_context_block
-
-        budget_snap = store.get_usage_summary()
-        allowed_budget, guarded_model, budget_note = evaluate_budget_guard(
-            requested_model=chosen_model,
-            today_usd=budget_snap["todayUsd"],
-            month_usd=budget_snap["monthUsd"],
-            run_usd=0.0,
-            settings=budget_snap["settings"],
-            vault=vault,
-        )
-        if not allowed_budget:
-            record_highway_packet(
-                user.uid,
-                from_node="ceo",
-                to_node="founder",
-                lane="red",
-                kind="budget_block",
-                label="Spend Shield paused order",
-                detail=budget_note[:180],
-            )
-            raise HTTPException(status_code=402, detail=budget_note)
-        chosen_model = guarded_model
         record_highway_packet(
             user.uid,
             from_node="ceo",
@@ -1010,6 +1052,7 @@ async def chat_execute(body: ChatExecuteBody, user: AuthUser = Depends(get_curre
             raise
 
         if outcome.pending_approval is not None:
+            outcome.pending_approval.socket_id = target_agent_key
             approval_id = store.save_pending_approval(asdict(outcome.pending_approval))
             record_highway_packet(
                 user.uid,
@@ -1158,10 +1201,31 @@ async def chat_approve(body: ApprovalActionBody, user: AuthUser = Depends(get_cu
         skills = {s["id"]: s for s in store.list_skills()}
         base_system_prompt = skills[body.skillId]["prompt"] if body.skillId in skills else DEFAULT_SYSTEM_PROMPT
 
-        pending = PendingApproval(**payload)
+        from dataclasses import fields as _dc_fields
+
+        allowed_fields = {f.name for f in _dc_fields(PendingApproval)}
+        pending = PendingApproval(**{k: v for k, v in payload.items() if k in allowed_fields})
+        target_agent_key = (pending.socket_id or "").strip() or "coder"
+
+        record_highway_packet(
+            user.uid,
+            from_node="founder",
+            to_node="ceo",
+            lane="green" if body.approved else "red",
+            kind="approval_decision",
+            label=f"{'Approved' if body.approved else 'Rejected'} tool `{pending.tool}`",
+        )
+        record_highway_packet(
+            user.uid,
+            from_node="ceo",
+            to_node=target_agent_key,
+            lane="green" if body.approved else "red",
+            kind="resume" if body.approved else "rejected",
+            label=f"Resuming {target_agent_key} ({pending.tool})",
+        )
 
         def _on_status(agent_key: str, phase: str, progress: int, summary: str) -> None:
-            target_id = "worker" if agent_key == "tools" else agent_key
+            target_id = target_agent_key if agent_key in ("tools", "worker") else agent_key
             _set_agent_state(
                 user.uid,
                 target_id,
@@ -1174,22 +1238,44 @@ async def chat_approve(body: ApprovalActionBody, user: AuthUser = Depends(get_cu
         owner_memories = store.list_memories(limit=120)
         owner_mcp_servers = store.list_mcp_servers(include_secrets=True)
 
-        outcome = resume_pending_approval(
-            owner_id=user.uid,
-            pending=pending,
-            approved=body.approved,
-            vault=vault,
-            base_system_prompt=base_system_prompt,
-            require_approval=body.requireApproval,
-            on_status=_on_status,
-            check_control=lambda: _pop_control(user.uid, "worker"),
-            memories=owner_memories,
-            memory_hook=store.save_memory,
-            mcp_servers=owner_mcp_servers,
-        )
+        try:
+            outcome = resume_pending_approval(
+                owner_id=user.uid,
+                pending=pending,
+                approved=body.approved,
+                vault=vault,
+                base_system_prompt=base_system_prompt,
+                require_approval=body.requireApproval,
+                on_status=_on_status,
+                check_control=lambda: _pop_control(user.uid, target_agent_key),
+                memories=owner_memories,
+                memory_hook=store.save_memory,
+                mcp_servers=owner_mcp_servers,
+            )
+        except Exception:
+            _set_agent_state(user.uid, "orchestrator", phase="ready", progress=100, summary="Ready for next order.")
+            _set_agent_state(user.uid, target_agent_key, phase="idle", progress=0, summary="Stopped after approval error.")
+            raise
 
         if outcome.pending_approval is not None:
+            outcome.pending_approval.socket_id = target_agent_key
             next_id = store.save_pending_approval(asdict(outcome.pending_approval))
+            record_highway_packet(
+                user.uid,
+                from_node=target_agent_key,
+                to_node="ceo",
+                lane="red",
+                kind="approval",
+                label=f"Awaiting approval: {outcome.pending_approval.tool}",
+            )
+            _set_agent_state(
+                user.uid,
+                "orchestrator",
+                phase="awaiting_approval",
+                progress=70,
+                summary=f"Paused for your approval on `{outcome.pending_approval.tool}`.",
+                model=outcome.pending_approval.model_label,
+            )
             return {
                 "status": "approval_required",
                 "session": session,
@@ -1204,7 +1290,70 @@ async def chat_approve(body: ApprovalActionBody, user: AuthUser = Depends(get_cu
             }
 
         if not outcome.ok:
+            record_highway_packet(
+                user.uid,
+                from_node=target_agent_key,
+                to_node="ceo",
+                lane="red",
+                kind="tool_err",
+                label=(outcome.error or "Worker execution failed.")[:110],
+            )
+            _set_agent_state(user.uid, "orchestrator", phase="ready", progress=100, summary="Ready for next order.")
+            _set_agent_state(
+                user.uid,
+                target_agent_key,
+                phase="idle",
+                progress=0,
+                summary=f"Last run failed: {(outcome.error or '')[:90]}",
+                model=outcome.model or pending.model_label,
+            )
             raise HTTPException(status_code=400, detail=outcome.error or "Worker execution failed.")
+
+        for ja in outcome.jev_audits:
+            verdict = str(ja.get("verdict") or "").upper()
+            record_highway_packet(
+                user.uid,
+                from_node=target_agent_key,
+                to_node="jev",
+                lane="green",
+                kind="handoff",
+                label="Submitted output to Jev audit",
+            )
+            if verdict == "FAIL":
+                record_highway_packet(
+                    user.uid,
+                    from_node="jev",
+                    to_node=target_agent_key,
+                    lane="red",
+                    kind="jev_fail",
+                    label=f"Jev FAIL ({ja.get('score', '—')}/10) — revise",
+                )
+            else:
+                record_highway_packet(
+                    user.uid,
+                    from_node="jev",
+                    to_node="ceo",
+                    lane="green",
+                    kind="jev_pass",
+                    label=f"Jev PASS ({ja.get('score', '—')}/10)",
+                )
+
+        record_highway_packet(
+            user.uid,
+            from_node=target_agent_key,
+            to_node="ceo",
+            lane="green",
+            kind="deliver",
+            label=f"Completed resumed order ({len(outcome.trace)} tool step(s))",
+        )
+        record_highway_packet(
+            user.uid,
+            from_node="ceo",
+            to_node="founder",
+            lane="green",
+            kind="report",
+            label="Approved order delivered to Founder",
+        )
 
         _set_agent_state(
             user.uid,
@@ -1216,7 +1365,7 @@ async def chat_approve(body: ApprovalActionBody, user: AuthUser = Depends(get_cu
         )
         _set_agent_state(
             user.uid,
-            "worker",
+            target_agent_key,
             phase="completed",
             progress=100,
             summary=f"Finished with {len(outcome.trace)} tool step(s).",
@@ -1543,8 +1692,10 @@ class AutomationUpsertBody(BaseModel):
 async def list_automations_api(user: AuthUser = Depends(get_current_user)) -> dict[str, Any]:
     def _load():
         store = _get_store(user)
+        items = store.list_automations()
+        _update_org_cache(user.uid, automations=items)
         return {
-            "automations": store.list_automations(),
+            "automations": items,
             "runs": store.list_automation_runs(limit=30),
         }
 
@@ -1558,7 +1709,9 @@ async def create_automation_api(
     def _save():
         store = _get_store(user)
         item = store.save_automation(body.model_dump())
-        return {"automation": item, "automations": store.list_automations()}
+        items = store.list_automations()
+        _update_org_cache(user.uid, automations=items)
+        return {"automation": item, "automations": items, "liveAgents": _build_live_summary(user.uid)}
 
     return await asyncio.to_thread(_save)
 
@@ -1570,7 +1723,9 @@ async def update_automation_api(
     def _save():
         store = _get_store(user)
         item = store.save_automation(body.model_dump(), automation_id=auto_id)
-        return {"automation": item, "automations": store.list_automations()}
+        items = store.list_automations()
+        _update_org_cache(user.uid, automations=items)
+        return {"automation": item, "automations": items, "liveAgents": _build_live_summary(user.uid)}
 
     return await asyncio.to_thread(_save)
 
@@ -1580,7 +1735,9 @@ async def delete_automation_api(auto_id: str, user: AuthUser = Depends(get_curre
     def _del():
         store = _get_store(user)
         store.delete_automation(auto_id)
-        return {"automations": store.list_automations()}
+        items = store.list_automations()
+        _update_org_cache(user.uid, automations=items)
+        return {"automations": items, "liveAgents": _build_live_summary(user.uid)}
 
     return await asyncio.to_thread(_del)
 
@@ -1598,6 +1755,16 @@ async def run_automation_now_api(auto_id: str, user: AuthUser = Depends(get_curr
         sockets = store.load_sockets()
         memories = store.list_memories(limit=120)
         mcp_servers = store.list_mcp_servers(include_secrets=True)
+        target_sid = str(auto.get("socketId") or "researcher").strip() or "researcher"
+        auto_name = str(auto.get("name") or "Routine")[:80]
+        record_highway_packet(
+            user.uid,
+            from_node="ceo",
+            to_node="ops_cron",
+            lane="green",
+            kind="routine_start",
+            label=f"Run routine: {auto_name}",
+        )
         run_rec = execute_automation_run(
             owner_id=user.uid,
             automation=auto,
@@ -1610,10 +1777,23 @@ async def run_automation_now_api(auto_id: str, user: AuthUser = Depends(get_curr
             memory_hook=store.save_memory,
         )
         saved_run = store.log_automation_run(run_rec)
+        run_status = str(saved_run.get("status") or "completed").lower()
+        is_err = run_status in ("error", "failed")
+        record_highway_packet(
+            user.uid,
+            from_node="ops_cron",
+            to_node="ceo" if is_err else target_sid,
+            lane="red" if is_err else "green",
+            kind="routine_err" if is_err else "routine_done",
+            label=f"{auto_name}: {run_status}",
+        )
+        items = store.list_automations()
+        _update_org_cache(user.uid, sockets=sockets, automations=items)
         return {
             "run": saved_run,
-            "automations": store.list_automations(),
+            "automations": items,
             "runs": store.list_automation_runs(limit=30),
+            "liveAgents": _build_live_summary(user.uid),
         }
 
     return await asyncio.to_thread(_run)
@@ -1740,6 +1920,7 @@ class McpServerUpsertBody(BaseModel):
 @app.get("/api/mcp")
 async def list_mcp_api(user: AuthUser = Depends(get_current_user)) -> dict[str, Any]:
     items = await asyncio.to_thread(lambda: _get_store(user).list_mcp_servers(include_secrets=False))
+    _update_org_cache(user.uid, mcp_servers=items)
     return {"mcpServers": items}
 
 
@@ -1752,7 +1933,9 @@ async def create_mcp_api(body: McpServerUpsertBody, user: AuthUser = Depends(get
     def _save():
         store = _get_store(user)
         item = store.save_mcp_server(body.model_dump())
-        return {"mcpServer": item, "mcpServers": store.list_mcp_servers(include_secrets=False)}
+        items = store.list_mcp_servers(include_secrets=False)
+        _update_org_cache(user.uid, mcp_servers=items)
+        return {"mcpServer": item, "mcpServers": items, "liveAgents": _build_live_summary(user.uid)}
 
     return await asyncio.to_thread(_save)
 
@@ -1768,7 +1951,9 @@ async def update_mcp_api(
     def _save():
         store = _get_store(user)
         item = store.save_mcp_server(body.model_dump(), server_id=server_id)
-        return {"mcpServer": item, "mcpServers": store.list_mcp_servers(include_secrets=False)}
+        items = store.list_mcp_servers(include_secrets=False)
+        _update_org_cache(user.uid, mcp_servers=items)
+        return {"mcpServer": item, "mcpServers": items, "liveAgents": _build_live_summary(user.uid)}
 
     return await asyncio.to_thread(_save)
 
@@ -1778,7 +1963,9 @@ async def delete_mcp_api(server_id: str, user: AuthUser = Depends(get_current_us
     def _del():
         store = _get_store(user)
         store.delete_mcp_server(server_id)
-        return {"mcpServers": store.list_mcp_servers(include_secrets=False)}
+        items = store.list_mcp_servers(include_secrets=False)
+        _update_org_cache(user.uid, mcp_servers=items)
+        return {"mcpServers": items, "liveAgents": _build_live_summary(user.uid)}
 
     return await asyncio.to_thread(_del)
 
@@ -1806,11 +1993,22 @@ async def discover_mcp_api(server_id: str, user: AuthUser = Depends(get_current_
             },
             server_id=server_id,
         )
+        items = store.list_mcp_servers(include_secrets=False)
+        _update_org_cache(user.uid, mcp_servers=items)
+        record_highway_packet(
+            user.uid,
+            from_node="ops_mcp",
+            to_node="ceo",
+            lane="green" if ok else "red",
+            kind="mcp_discover" if ok else "mcp_err",
+            label=f"MCP {srv['name']}: {len(tools) if ok else 0} tools"[:100],
+        )
         return {
             "ok": ok,
             "message": status_msg,
             "mcpServer": updated,
-            "mcpServers": store.list_mcp_servers(include_secrets=False),
+            "mcpServers": items,
+            "liveAgents": _build_live_summary(user.uid),
         }
 
     return await asyncio.to_thread(_discover)

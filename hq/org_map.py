@@ -347,6 +347,9 @@ def build_company_map_snapshot(
             live_entry = generic_worker
 
         phase = str((live_entry or {}).get("phase") or ("ready" if sock.get("enabled", True) else "paused"))
+        active_phases_local = {"running", "thinking", "revising", "auditing", "awaiting_approval"}
+        live_model = str((live_entry or {}).get("model") or "").strip()
+        resolved_model = live_model if (phase in active_phases_local and live_model) else sock["model"]
         progress = int((live_entry or {}).get("progress") or 0)
         summary = str(
             (live_entry or {}).get("summary")
@@ -361,7 +364,7 @@ def build_company_map_snapshot(
                 "role": sock["role"],
                 "roomId": sock["roomId"],
                 "reportsTo": sock["reportsTo"],
-                "model": str((live_entry or {}).get("model") or sock["model"]),
+                "model": resolved_model,
                 "phase": phase,
                 "progress": progress,
                 "currentTask": summary,

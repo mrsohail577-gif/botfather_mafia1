@@ -32,7 +32,7 @@ interface Props {
   providers: ProviderStatus[];
   activeSessionId: string;
   latestMission?: MissionRecord | null;
-  onSocketsChange: (sockets: ModelSocket[]) => void;
+  onSocketsChange: (sockets: ModelSocket[], liveAgents?: LiveAgentSnapshot) => void;
   onUseSocketInChat: (socketId: string) => void;
   onMissionComplete: (payload: {
     session: ChatSession;
@@ -252,11 +252,11 @@ export const SocketsView: React.FC<Props> = ({
     setBusy(true);
     setError('');
     try {
-      const res = await apiFetch<{ sockets: ModelSocket[] }>('/api/sockets/bulk', token, {
+      const res = await apiFetch<{ sockets: ModelSocket[]; liveAgents?: LiveAgentSnapshot }>('/api/sockets/bulk', token, {
         method: 'PUT',
         body: JSON.stringify({ assignments: { [catalogTargetSocket]: modelLabel } }),
       });
-      onSocketsChange(res.sockets);
+      onSocketsChange(res.sockets, res.liveAgents);
       setNotice(`Plugged "${modelLabel}" into ${catalogTargetSocket} socket.`);
     } catch (err: unknown) {
       setError((err as Error).message);
@@ -276,11 +276,11 @@ export const SocketsView: React.FC<Props> = ({
     setError('');
     setNotice('');
     try {
-      const res = await apiFetch<{ sockets: ModelSocket[] }>('/api/sockets/bulk', token, {
+      const res = await apiFetch<{ sockets: ModelSocket[]; liveAgents?: LiveAgentSnapshot }>('/api/sockets/bulk', token, {
         method: 'PUT',
         body: JSON.stringify({ assignments: preset.assignments }),
       });
-      onSocketsChange(res.sockets);
+      onSocketsChange(res.sockets, res.liveAgents);
 
       const missing = Array.from(
         new Set(
@@ -308,11 +308,11 @@ export const SocketsView: React.FC<Props> = ({
     setBusy(true);
     setError('');
     try {
-      const res = await apiFetch<{ sockets: ModelSocket[] }>(`/api/sockets/${socket.id}`, token, {
+      const res = await apiFetch<{ sockets: ModelSocket[]; liveAgents?: LiveAgentSnapshot }>(`/api/sockets/${socket.id}`, token, {
         method: 'PUT',
         body: JSON.stringify({ ...socket, model: nextModel }),
       });
-      onSocketsChange(res.sockets);
+      onSocketsChange(res.sockets, res.liveAgents);
       setNotice(`Plugged "${nextModel}" into ${socket.name}.`);
     } catch (err: unknown) {
       setError((err as Error).message);
@@ -325,11 +325,11 @@ export const SocketsView: React.FC<Props> = ({
     setBusy(true);
     setError('');
     try {
-      const res = await apiFetch<{ sockets: ModelSocket[] }>(`/api/sockets/${socket.id}`, token, {
+      const res = await apiFetch<{ sockets: ModelSocket[]; liveAgents?: LiveAgentSnapshot }>(`/api/sockets/${socket.id}`, token, {
         method: 'PUT',
         body: JSON.stringify({ ...socket, enabled: !socket.enabled }),
       });
-      onSocketsChange(res.sockets);
+      onSocketsChange(res.sockets, res.liveAgents);
     } catch (err: unknown) {
       setError((err as Error).message);
     } finally {
@@ -342,11 +342,11 @@ export const SocketsView: React.FC<Props> = ({
     setBusy(true);
     setError('');
     try {
-      const res = await apiFetch<{ sockets: ModelSocket[] }>(`/api/sockets/${draft.id}`, token, {
+      const res = await apiFetch<{ sockets: ModelSocket[]; liveAgents?: LiveAgentSnapshot }>(`/api/sockets/${draft.id}`, token, {
         method: 'PUT',
         body: JSON.stringify(draft),
       });
-      onSocketsChange(res.sockets);
+      onSocketsChange(res.sockets, res.liveAgents);
       setEditingId(null);
       setDraft(null);
       setNotice(`Saved "${draft.name}" socket configuration.`);
@@ -363,11 +363,11 @@ export const SocketsView: React.FC<Props> = ({
     setBusy(true);
     setError('');
     try {
-      const res = await apiFetch<{ sockets: ModelSocket[] }>('/api/sockets', token, {
+      const res = await apiFetch<{ sockets: ModelSocket[]; liveAgents?: LiveAgentSnapshot }>('/api/sockets', token, {
         method: 'POST',
         body: JSON.stringify(newForm),
       });
-      onSocketsChange(res.sockets);
+      onSocketsChange(res.sockets, res.liveAgents);
       setShowNew(false);
       setNewForm({
         name: '',
@@ -392,10 +392,10 @@ export const SocketsView: React.FC<Props> = ({
     setBusy(true);
     setError('');
     try {
-      const res = await apiFetch<{ sockets: ModelSocket[] }>(`/api/sockets/${id}`, token, {
+      const res = await apiFetch<{ sockets: ModelSocket[]; liveAgents?: LiveAgentSnapshot }>(`/api/sockets/${id}`, token, {
         method: 'DELETE',
       });
-      onSocketsChange(res.sockets);
+      onSocketsChange(res.sockets, res.liveAgents);
       setNotice('Removed custom socket.');
     } catch (err: unknown) {
       setError((err as Error).message);
@@ -408,10 +408,10 @@ export const SocketsView: React.FC<Props> = ({
     setBusy(true);
     setError('');
     try {
-      const res = await apiFetch<{ sockets: ModelSocket[] }>('/api/sockets/reset', token, {
+      const res = await apiFetch<{ sockets: ModelSocket[]; liveAgents?: LiveAgentSnapshot }>('/api/sockets/reset', token, {
         method: 'POST',
       });
-      onSocketsChange(res.sockets);
+      onSocketsChange(res.sockets, res.liveAgents);
       setEditingId(null);
       setDraft(null);
       setNotice('Restored default plug-and-play socket mindsets.');

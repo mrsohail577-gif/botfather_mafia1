@@ -88,9 +88,9 @@ const EDGE_PATHS: Record<
 
 const ROOM_BOX_LAYOUT: Record<string, React.CSSProperties> = {
   executive: { left: 290, top: 72, width: 240 },
-  planning: { left: 16, top: 204, width: 246, maxHeight: 212, overflowY: 'auto' },
-  engineering: { left: 287, top: 204, width: 246, maxHeight: 212, overflowY: 'auto' },
-  workshop: { left: 558, top: 204, width: 246, maxHeight: 212, overflowY: 'auto' },
+  planning: { left: 16, top: 204, width: 246, minHeight: 212, maxHeight: 212, overflowY: 'auto' },
+  engineering: { left: 287, top: 204, width: 246, minHeight: 212, maxHeight: 212, overflowY: 'auto' },
+  workshop: { left: 558, top: 204, width: 246, minHeight: 212, maxHeight: 212, overflowY: 'auto' },
   research: { left: 36, top: 462, width: 320, maxHeight: 138, overflowY: 'auto' },
   audit: { left: 464, top: 462, width: 320, maxHeight: 138, overflowY: 'auto' },
 };
@@ -551,16 +551,10 @@ export const CompanyFloorplanModal: React.FC<Props> = ({
                         {/* Active Green & Red Highway Lanes + Moving GPU Dots */}
                         {matching.map((ae, idx) => {
                           const isRed = ae.lane === 'red';
-                          const useRevPath = ae.direction === 'reverse' && cfg.rev;
-                          const pathD = useRevPath ? cfg.rev! : cfg.fwd;
-                          const dotClass =
-                            ae.direction === 'reverse' && !useRevPath
-                              ? 'cc-dot-rev'
-                              : 'cc-dot-fwd';
-                          const dotDelayClass =
-                            ae.direction === 'reverse' && !useRevPath
-                              ? 'cc-dot-rev-delay'
-                              : 'cc-dot-fwd-delay';
+                          const isReverse = ae.direction === 'reverse';
+                          const pathD = isReverse && cfg.rev ? cfg.rev : cfg.fwd;
+                          const dotClass = isReverse ? 'cc-dot-rev' : 'cc-dot-fwd';
+                          const dotDelayClass = isReverse ? 'cc-dot-rev-delay' : 'cc-dot-fwd-delay';
                           const strokeColor = isRed ? '#E11D48' : '#10B981';
                           return (
                             <g key={`${edgeId}-${ae.direction}-${ae.lane}-${idx}`}>

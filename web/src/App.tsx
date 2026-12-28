@@ -170,6 +170,9 @@ export const App: React.FC = () => {
         // keep last snapshot cleanly
       }
     };
+    if (hqMapOpen) {
+      void tick();
+    }
     const timer = window.setInterval(() => {
       void tick();
     }, 2500);
@@ -494,7 +497,10 @@ export const App: React.FC = () => {
             memories={data.memories || []}
             skills={data.skills}
             skillDrafts={data.skillDrafts || []}
-            onSocketsChange={(sockets) => setData((prev) => (prev ? { ...prev, sockets } : prev))}
+            onSocketsChange={(sockets, nextLive) => {
+              setData((prev) => (prev ? { ...prev, sockets } : prev));
+              if (nextLive) setLiveAgents(nextLive);
+            }}
             onUseSocketInChat={(sid) => {
               setJumpSocketId(sid);
               setTab('command');

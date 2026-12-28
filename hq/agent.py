@@ -44,6 +44,7 @@ class PendingApproval:
     auto_jev: bool
     auto_revise: bool
     max_revisions: int
+    socket_id: str = "coder"
 
 
 @dataclass
@@ -585,6 +586,7 @@ def resume_pending_approval(
         usage_hook=usage_hook,
     )
     if outcome.pending_approval is not None:
+        outcome.pending_approval.socket_id = pending.socket_id
         return outcome
 
     return _apply_jev_audit_and_revisions(
