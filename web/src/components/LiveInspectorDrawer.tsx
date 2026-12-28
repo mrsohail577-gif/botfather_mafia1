@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Activity, Pause, Play, Send, Shield, X } from 'lucide-react';
+import { Activity, Maximize2, Pause, Play, Send, Shield, X } from 'lucide-react';
 import type { AgentGoal, BudgetSummary, LiveAgentSnapshot, NavTab } from '../types';
 
 interface Props {
@@ -8,6 +8,7 @@ interface Props {
   latestGoal?: AgentGoal | null;
   budget?: BudgetSummary | null;
   onClose: () => void;
+  onOpenFloorplan?: () => void;
   onSelectTab: (tab: NavTab) => void;
   onControlAgent: (agentId: string, action: 'pause' | 'resume' | 'steer', note?: string) => Promise<void>;
 }
@@ -21,6 +22,7 @@ export const LiveInspectorDrawer: React.FC<Props> = ({
   latestGoal,
   budget,
   onClose,
+  onOpenFloorplan,
   onSelectTab,
   onControlAgent,
 }) => {
@@ -57,14 +59,30 @@ export const LiveInspectorDrawer: React.FC<Props> = ({
       }}
     >
       <aside className="cc-drawer">
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <Activity size={17} color="var(--sage)" />
             <strong style={{ fontSize: '0.98rem', color: 'var(--ink-strong)' }}>Live Execution</strong>
           </div>
-          <button type="button" className="cc-btn" style={{ minHeight: 32, padding: '0 10px' }} onClick={onClose}>
-            <X size={15} />
-          </button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            {onOpenFloorplan && (
+              <button
+                type="button"
+                className="cc-btn"
+                style={{ minHeight: 32, padding: '0 10px', fontSize: '0.76rem' }}
+                onClick={() => {
+                  onClose();
+                  onOpenFloorplan();
+                }}
+              >
+                <Maximize2 size={13} />
+                <span>HQ Map</span>
+              </button>
+            )}
+            <button type="button" className="cc-btn" style={{ minHeight: 32, padding: '0 10px' }} onClick={onClose}>
+              <X size={15} />
+            </button>
+          </div>
         </div>
 
         {/* Spend Shield Quick Status */}

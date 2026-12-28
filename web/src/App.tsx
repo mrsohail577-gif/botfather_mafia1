@@ -7,6 +7,7 @@ import {
   LogOut,
   MessageSquare,
   Moon,
+  Network,
   Shield,
   Sun,
 } from 'lucide-react';
@@ -16,6 +17,7 @@ import type { BootstrapData, LiveAgentSnapshot, NavTab, ThemeMode } from './type
 import { BrainHubView } from './components/BrainHubView';
 import { BrandLogo } from './components/BrandLogo';
 import { ChatView } from './components/ChatView';
+import { CompanyFloorplanModal } from './components/CompanyFloorplanModal';
 import { LandingView } from './components/landing/LandingView';
 import { LiveInspectorDrawer } from './components/LiveInspectorDrawer';
 import { MissionsHubView } from './components/MissionsHubView';
@@ -101,6 +103,14 @@ export const App: React.FC = () => {
   const [jumpSocketId, setJumpSocketId] = useState('');
   const [liveAgents, setLiveAgents] = useState<LiveAgentSnapshot>(DEFAULT_LIVE);
   const [inspectorOpen, setInspectorOpen] = useState(false);
+  const [hqMapOpen, setHqMapOpen] = useState(false);
+  const [focusedEmployeeId, setFocusedEmployeeId] = useState<string>('ceo');
+
+  const openCompanyFloorplan = (empId?: string) => {
+    if (empId) setFocusedEmployeeId(empId);
+    setInspectorOpen(false);
+    setHqMapOpen(true);
+  };
 
   // Sync theme to document root & follow system changes if user hasn't manually overridden
   useEffect(() => {
@@ -138,13 +148,36 @@ export const App: React.FC = () => {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (inspectorOpen) setInspectorOpen(false);
+        if (hqMapOpen) setHqMapOpen(false);
+        else if (inspectorOpen) setInspectorOpen(false);
         else if (tab !== 'command') setTab('command');
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [inspectorOpen, tab]);
+  }, [hqMapOpen, inspectorOpen, tab]);
+
+  // Visibility-aware 2.5s live highway sync ONLY while HQ Map is open or agents are actively running
+  useEffect(() => {
+    if (!idToken || (!hqMapOpen && liveAgents.activeCount === 0)) return;
+    let cancelled = false;
+    const tick = async () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      try {
+        const snap = await apiFetch<LiveAgentSnapshot>('/api/agents/live', idToken);
+        if (!cancelled) setLiveAgents(snap);
+      } catch {
+        // keep last snapshot cleanly
+      }
+    };
+    const timer = window.setInterval(() => {
+      void tick();
+    }, 2500);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [idToken, hqMapOpen, liveAgents.activeCount]);
 
   useEffect(() => {
     let unsub: (() => void) | null = null;
@@ -315,6 +348,17 @@ export const App: React.FC = () => {
             </button>
           )}
 
+          {/* Company HQ Floorplan Map Trigger */}
+          <button
+            type="button"
+            className="cc-spend-pill"
+            onClick={() => openCompanyFloorplan('ceo')}
+            title="Open full-screen Company HQ Floorplan & Two-Lane Agent Highway"
+          >
+            <Network size={14} color="var(--amber)" />
+            <span className="cc-spend-hide-sm">HQ Map</span>
+          </button>
+
           {/* Live Execution Slide-Over Drawer Trigger */}
           <button
             type="button"
@@ -363,6 +407,7 @@ export const App: React.FC = () => {
             models={data.models}
             skills={data.skills}
             sockets={data.sockets || []}
+            liveAgents={liveAgents}
             jevOnline={data.jevOnline}
             jevProviderName={data.jevProviderName}
             jumpSkillId={jumpSkillId}
@@ -387,6 +432,7 @@ export const App: React.FC = () => {
               setData((prev) => (prev ? { ...prev, budget: nextBudget } : prev))
             }
             onOpenAgentsPopup={() => setInspectorOpen(true)}
+            onExpandCompanyMap={(empId) => openCompanyFloorplan(empId)}
           />
         )}
 
@@ -518,6 +564,23 @@ export const App: React.FC = () => {
         )}
       </main>
 
+      {/* Full-Screen Expandable Company HQ Floorplan & Two-Lane Agent Highway */}
+      <CompanyFloorplanModal
+        open={hqMapOpen}
+        token={idToken}
+        liveAgents={liveAgents}
+        sockets={data.sockets || []}
+        models={data.models}
+        initialEmployeeId={focusedEmployeeId}
+        onClose={() => setHqMapOpen(false)}
+        onSocketsChange={(sockets) => setData((prev) => (prev ? { ...prev, sockets } : prev))}
+        onLiveUpdate={setLiveAgents}
+        onUseInChat={(sid) => {
+          setJumpSocketId(sid);
+          setTab('command');
+        }}
+      />
+
       {/* Calm Slide-Over Live Execution Drawer */}
       <LiveInspectorDrawer
         open={inspectorOpen}
@@ -525,6 +588,7 @@ export const App: React.FC = () => {
         latestGoal={latestGoal}
         budget={budget}
         onClose={() => setInspectorOpen(false)}
+        onOpenFloorplan={() => openCompanyFloorplan('ceo')}
         onSelectTab={(next) => {
           if (next === 'vault') setVaultSection('budget');
           setTab(next);
