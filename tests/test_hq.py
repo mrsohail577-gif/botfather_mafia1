@@ -801,6 +801,69 @@ class HQCoreTests(unittest.TestCase):
         # Finding 4: middle-tier rooms must have minHeight: 212 so bottom wires at y=416 (204+212) stay connected
         self.assertIn("engineering: { left: 287, top: 204, width: 246, minHeight: 212, maxHeight: 212", text)
 
+    def test_slice5_agent_os_skill_manuals_and_budget(self) -> None:
+        from hq.agent_os import (
+            compile_role_operating_manual,
+            format_lessons_block,
+            get_os_summary,
+            get_skill_doc,
+            list_role_skills,
+        )
+
+        ceo_skills = list_role_skills("ceo")
+        hr_skills = list_role_skills("hr")
+        jev_skills = list_role_skills("jev")
+        self.assertEqual(len(ceo_skills), 4)
+        self.assertEqual(len(hr_skills), 5)
+        self.assertEqual(len(jev_skills), 1)
+        self.assertEqual(len(list_role_skills("all")), 10)
+
+        summary = get_os_summary()
+        self.assertEqual(summary["counts"], {"ceo": 4, "hr": 5, "jev": 1, "total": 10})
+
+        research_eyes = get_skill_doc("ceo-research-eyes")
+        self.assertIsNotNone(research_eyes)
+        assert research_eyes is not None
+        self.assertIn("Tier 1", research_eyes["body"])
+        self.assertIn("[UNVERIFIED]", research_eyes["body"])
+        self.assertIn("cross-check", research_eyes["body"].lower())
+
+        crit = get_skill_doc("ceo-critical-thinking")
+        self.assertIsNotNone(crit)
+        assert crit is not None
+        for kw in ("MECE", "pre-mortem", "1–4", "compare"):
+            self.assertIn(kw.lower(), crit["body"].lower())
+
+        vet = get_skill_doc("hr-security-vetting")
+        self.assertIsNotNone(vet)
+        assert vet is not None
+        for kw in ("prompt injection", "exfiltration", "standing_order"):
+            self.assertIn(kw.lower(), vet["body"].lower())
+
+        jev_gate = get_skill_doc("jev-compliance-gate")
+        self.assertIsNotNone(jev_gate)
+        assert jev_gate is not None
+        self.assertIn("BREACH", jev_gate["body"])
+        self.assertIn("Standing Order", jev_gate["body"])
+
+        lessons = [
+            {"title": "Bullet format", "content": "Always reply in 1-4 numbered bullets.", "source": "owner"},
+            {"title": "Vague", "content": "Never install unvetted shell scripts.", "source": "hr"},
+        ]
+        lessons_txt = format_lessons_block(lessons, max_items=8, max_chars=240)
+        self.assertIn("Bullet format", lessons_txt)
+        self.assertLessEqual(len(lessons_txt), 240)
+
+        compiled = compile_role_operating_manual("ceo", lessons=lessons, max_chars=900)
+        self.assertIn("[OPERATING MANUAL: CEO]", compiled)
+        self.assertIn("[LEARNED LESSONS]", compiled)
+        self.assertLessEqual(len(compiled), 900)
+
+        full_hr = compile_role_operating_manual("hr", max_chars=6000)
+        self.assertIn("hr-talent-architect", full_hr)
+        self.assertIn("hr-cost-ops", full_hr)
+        self.assertLessEqual(len(full_hr), 6000)
+
 
 if __name__ == "__main__":
     unittest.main()
