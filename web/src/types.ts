@@ -110,15 +110,93 @@ export interface LiveAgent {
   updatedAt: string;
 }
 
+export interface CompanyRoom {
+  id: 'executive' | 'planning' | 'engineering' | 'workshop' | 'research' | 'audit' | string;
+  name: string;
+  teamName: string;
+  subtitle: string;
+  order: number;
+  headcount: number;
+  workingCount: number;
+}
+
+export interface CompanyEmployee {
+  id: string;
+  socketId: string;
+  callsign: string;
+  name: string;
+  role: string;
+  roomId: string;
+  reportsTo: string;
+  model: string;
+  phase: string;
+  progress: number;
+  currentTask: string;
+  responsibility: string;
+  targetGoal: string;
+  tools: string[];
+  collaborators: string[];
+  paused: boolean;
+  builtin: boolean;
+  editableSocket: boolean;
+  protectedModel?: boolean;
+  updatedAt: string;
+}
+
+export interface HighwayEdge {
+  id: string;
+  fromRoom: string;
+  toRoom: string;
+  bidirectional: boolean;
+}
+
+export interface ActiveHighwayEdge {
+  edgeId: string;
+  direction: 'forward' | 'reverse';
+  lane: 'green' | 'red';
+  kind: string;
+  label: string;
+  fromNode: string;
+  toNode: string;
+  count: number;
+}
+
+export interface HighwayPacket {
+  id: string;
+  seq: number;
+  fromNode: string;
+  toNode: string;
+  lane: 'green' | 'red';
+  kind: string;
+  label: string;
+  detail: string;
+  timestamp: string;
+}
+
+export interface CompanyMapSnapshot {
+  rooms: CompanyRoom[];
+  employees: CompanyEmployee[];
+  edges: HighwayEdge[];
+  activeEdges: ActiveHighwayEdge[];
+  packets: HighwayPacket[];
+  greenCount: number;
+  redCount: number;
+}
+
 export interface LiveAgentSnapshot {
   activeCount: number;
   agents: LiveAgent[];
   summaryMarkdown: string;
+  companyMap?: CompanyMapSnapshot;
 }
 
 export interface ModelSocket {
   id: string;
   name: string;
+  callsign?: string;
+  roomId?: string;
+  reportsTo?: string;
+  targetGoal?: string;
   category: 'planning' | 'coding' | 'research' | 'strategy' | 'voice' | 'judge' | 'custom' | string;
   role: string;
   model: string;

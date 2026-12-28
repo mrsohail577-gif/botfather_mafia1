@@ -23,6 +23,7 @@ import type {
   Skill,
 } from '../types';
 import { AgentCore3D } from './AgentCore3D';
+import { CompactHighwayStrip } from './CompactHighwayStrip';
 import { VoiceOrbModal } from './VoiceOrbModal';
 
 interface Props {
@@ -32,6 +33,7 @@ interface Props {
   models: string[];
   skills: Skill[];
   sockets: ModelSocket[];
+  liveAgents?: LiveAgentSnapshot;
   jevOnline: boolean;
   jevProviderName: string;
   jumpSkillId: string;
@@ -44,6 +46,7 @@ interface Props {
   onLiveAgentsUpdate: (snapshot: LiveAgentSnapshot) => void;
   onBudgetUpdate?: (budget: BudgetSummary) => void;
   onOpenAgentsPopup: () => void;
+  onExpandCompanyMap?: (focusEmployeeId?: string) => void;
 }
 
 const TOOL_CATALOG = [
@@ -62,6 +65,7 @@ export const ChatView: React.FC<Props> = ({
   models,
   skills,
   sockets,
+  liveAgents,
   jevOnline,
   jevProviderName,
   jumpSkillId,
@@ -74,6 +78,7 @@ export const ChatView: React.FC<Props> = ({
   onLiveAgentsUpdate,
   onBudgetUpdate,
   onOpenAgentsPopup,
+  onExpandCompanyMap,
 }) => {
   const activeSession = sessions.find((s) => s.id === activeSessionId) || sessions[0];
 
@@ -422,6 +427,15 @@ export const ChatView: React.FC<Props> = ({
           </button>
         </div>
       </div>
+
+      {/* Compact Live Company Highway Strip -> 1-Click Full-Screen HQ Map */}
+      <CompactHighwayStrip
+        liveAgents={liveAgents}
+        onExpandMap={(empId) => {
+          if (onExpandCompanyMap) onExpandCompanyMap(empId);
+          else onOpenAgentsPopup();
+        }}
+      />
 
       {/* Expandable Tools & Jev Settings Drawer (Collapsed by default) */}
       {showControls && (
