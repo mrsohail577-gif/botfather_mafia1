@@ -309,8 +309,9 @@ export const EmployeeDossierPanel: React.FC<Props> = ({
         <div
           style={{
             fontSize: '0.79rem',
-            padding: '8px 0',
-            borderBottom: '1px solid #10B981',
+            padding: '9px 12px',
+            borderRadius: 12,
+            background: 'color-mix(in srgb, #10B981 12%, transparent)',
             color: 'var(--ink-strong)',
           }}
         >
@@ -322,8 +323,10 @@ export const EmployeeDossierPanel: React.FC<Props> = ({
           role="alert"
           style={{
             fontSize: '0.79rem',
-            padding: '8px 0',
-            borderBottom: '1px dashed #E11D48',
+            padding: '9px 12px',
+            borderRadius: 12,
+            background: 'color-mix(in srgb, #E11D48 10%, transparent)',
+            outline: '1px dashed #E11D48',
             color: '#E11D48',
           }}
         >
@@ -501,7 +504,7 @@ export const EmployeeDossierPanel: React.FC<Props> = ({
                 No recent packets for {employee.callsign}. Run an order or click Rehearse Flow.
               </div>
             ) : (
-              <div style={{ display: 'grid' }}>
+              <div style={{ display: 'grid', gap: 8 }}>
                 {empPackets.map((pkt) => {
                   const isOut =
                     pkt.fromNode === employee.id ||
@@ -511,13 +514,15 @@ export const EmployeeDossierPanel: React.FC<Props> = ({
                     <div
                       key={pkt.id}
                       style={{
-                        padding: '8px 0',
-                        borderBottom: isRed
-                          ? '1px dashed #E11D48'
-                          : '1px solid var(--hairline)',
+                        padding: '10px 12px',
+                        borderRadius: 12,
+                        background: isRed
+                          ? 'color-mix(in srgb, #E11D48 9%, transparent)'
+                          : 'var(--surface-subtle)',
+                        outline: isRed ? '1px dashed #E11D48' : 'none',
                         fontSize: '0.78rem',
                         display: 'grid',
-                        gap: 2,
+                        gap: 3,
                       }}
                     >
                       <div style={{ display: 'flex', justifyContent: 'space-between', gap: 6 }}>
@@ -612,15 +617,16 @@ export const EmployeeDossierPanel: React.FC<Props> = ({
                 No dedicated SKILL.md manual bound yet. HR-01 will draft and vet role skills during pre-launch planning.
               </p>
             ) : (
-              <div style={{ display: 'grid' }}>
+              <div style={{ display: 'grid', gap: 8 }}>
                 {roleSkills.map((sk) => (
                   <div
                     key={sk.id}
                     style={{
-                      padding: '8px 0',
-                      borderBottom: '1px solid var(--hairline)',
+                      padding: '10px 12px',
+                      borderRadius: 12,
+                      background: 'var(--surface-subtle)',
                       display: 'grid',
-                      gap: 2,
+                      gap: 3,
                     }}
                   >
                     <span className="cc-mono-value" style={{ fontSize: '0.78rem', fontWeight: 600, color: 'var(--ink-strong)' }}>
@@ -644,8 +650,8 @@ export const EmployeeDossierPanel: React.FC<Props> = ({
                   className="cc-mono-value"
                   style={{
                     fontSize: '0.74rem',
-                    padding: '3px 8px',
-                    borderRadius: 6,
+                    padding: '4px 10px',
+                    borderRadius: 999,
                     background: 'var(--surface-subtle)',
                     color: 'var(--ink-strong)',
                   }}
@@ -666,13 +672,15 @@ export const EmployeeDossierPanel: React.FC<Props> = ({
               No active correction lessons yet for {employee.callsign}. When Jev-01 flags a revision or you share feedback, HR-01 distills approved lessons here so the team compounds over time.
             </p>
           ) : (
-            <div style={{ display: 'grid' }}>
+            <div style={{ display: 'grid', gap: 8 }}>
               {alertLessons.map((item) => (
                 <div
                   key={item.id}
                   style={{
-                    padding: '9px 0',
-                    borderBottom: '1px dashed #E11D48',
+                    padding: '10px 12px',
+                    borderRadius: 12,
+                    background: 'color-mix(in srgb, #E11D48 9%, transparent)',
+                    outline: '1px dashed #E11D48',
                     display: 'grid',
                     gap: 3,
                   }}

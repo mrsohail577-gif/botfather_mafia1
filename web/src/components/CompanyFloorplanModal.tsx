@@ -618,10 +618,11 @@ export const CompanyFloorplanModal: React.FC<Props> = ({
                     top: 4,
                     width: 190,
                     height: 34,
-                    borderBottom: '2px solid var(--amber)',
-                    background: 'var(--canvas)',
+                    borderRadius: 999,
+                    background: 'var(--surface)',
+                    boxShadow: 'var(--shadow-card)',
                     fontFamily: 'var(--font-mono)',
-                    fontSize: '0.75rem',
+                    fontSize: '0.74rem',
                     fontWeight: 600,
                     color: 'var(--ink-strong)',
                     display: 'inline-flex',
@@ -642,7 +643,7 @@ export const CompanyFloorplanModal: React.FC<Props> = ({
                   <span>FOUNDER · Owner</span>
                 </div>
 
-                {/* 6 Open Architectural Company Zones with Employee Stations Inside */}
+                {/* 6 Soft Floating Company Room Islands with Employee Stations Inside */}
                 {rooms.map((room) => {
                   const roomEmployees = employees.filter((e) => e.roomId === room.id);
                   const canHire = ['planning', 'engineering', 'workshop', 'research'].includes(
@@ -662,14 +663,14 @@ export const CompanyFloorplanModal: React.FC<Props> = ({
                           alignItems: 'baseline',
                           justifyContent: 'space-between',
                           gap: 6,
-                          paddingBottom: 2,
+                          padding: '0 4px 2px',
                         }}
                       >
                         <div style={{ minWidth: 0 }}>
                           <div
                             style={{
                               fontFamily: 'var(--font-display)',
-                              fontSize: '0.84rem',
+                              fontSize: '0.86rem',
                               fontWeight: 700,
                               letterSpacing: '-0.015em',
                               color: 'var(--ink-strong)',
@@ -714,7 +715,7 @@ export const CompanyFloorplanModal: React.FC<Props> = ({
                         style={{
                           display: 'grid',
                           gridTemplateColumns: isExecSplit ? '1fr 1fr' : '1fr',
-                          gap: isExecSplit ? 8 : 2,
+                          gap: isExecSplit ? 6 : 3,
                         }}
                       >
                         {roomEmployees.map((emp) => renderEmployeeDesk(emp))}
@@ -726,7 +727,7 @@ export const CompanyFloorplanModal: React.FC<Props> = ({
             </div>
           ) : (
             /* Mobile-First & Keyboard Accessible Room-by-Room Roster View */
-            <div style={{ padding: 18, overflowY: 'auto', display: 'grid', gap: 0 }}>
+            <div style={{ padding: 20, overflowY: 'auto', display: 'grid', gap: 16 }}>
               {rooms.map((room) => {
                 const roomEmployees = employees.filter((e) => e.roomId === room.id);
                 const canHire = ['planning', 'engineering', 'workshop', 'research'].includes(
@@ -736,10 +737,12 @@ export const CompanyFloorplanModal: React.FC<Props> = ({
                   <section
                     key={room.id}
                     style={{
-                      padding: '16px 0',
-                      borderBottom: '1px solid var(--hairline)',
+                      padding: 18,
+                      borderRadius: 18,
+                      background: 'var(--surface)',
+                      boxShadow: 'var(--shadow-card)',
                       display: 'grid',
-                      gap: 8,
+                      gap: 10,
                     }}
                   >
                     <div

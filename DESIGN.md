@@ -4,11 +4,11 @@ A calm, high-precision operating studio for a private single-owner AI company. G
 
 ---
 
-## 1. Visual Philosophy & Anti-Boxy Rules
+## 1. Visual Philosophy — Proximity & Tone Over Lines
 
-1. **No nested cards inside cards.** Every view sits directly on `--canvas` or a single subtle surface (`--surface`). Group related elements through **proximity** and **`1px solid var(--hairline)` dividers**, never by wrapping items inside extra bordered rectangles.
-2. **Underline navigation over pill-in-pill chrome.** Top-level navigation (`Command · Missions · Brain · Vault`) and dossier tabs (`Overview | SKILL.md | Lessons`) use borderless typographic items with a crisp `2px` `--amber` underline on the active item.
-3. **Open architectural floor zones.** On the HQ Floorplan, rooms are drafting-table zones demarcated by a `2px` top structural rule and soft translucent surface wash — employee stations inside them are hairline-divided rows, not nested mini-boxes.
+1. **Zero robotic divider lines.** Never slice a single page into stacked bands with horizontal `border-top` / `border-bottom` lines between header, telemetry, prompts, room rows, or dossier sections. Separate groups through **generous whitespace rhythm (`24–36px`)** and **whisper-soft tonal shifts** (`--canvas` vs `--surface` / `--surface-soft`).
+2. **Seamless floating navigation.** Top navigation (`Command · Missions · Brain · Vault`) floats smoothly over the canvas with soft hover/active washes (`border-radius: 999px`) — no hard bottom rules cutting the header off from the page.
+3. **Soft elevated HQ room islands.** On the HQ Floorplan, rooms float as borderless rounded islands (`--surface` + soft ambient shadow on `--canvas-soft`), and employee rows sit cleanly inside with generous spacing and subtle hover washes — zero internal divider lines.
 4. **Non-color state cues.** Green (`#10B981`) and Crimson (`#E11D48`) are never encoded by color alone: forward/pass lanes use **solid** strokes + `OK` / `PASS` labels; revision/breach/approval lanes use **dashed** strokes + `REV` / `ALERT` / `HOLD` labels.
 5. **Single spacing rhythm.** Stick to `4 / 8 / 12 / 16 / 24 / 36px` spacing increments. Tight inside related groups, generous between distinct sections.
 
