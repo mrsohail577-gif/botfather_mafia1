@@ -48,9 +48,9 @@ const EDGE_PATHS: Record<
     labelPos: [442, 56],
   },
   'ceo-planning': {
-    fwd: 'M 290 112 C 195 112, 139 150, 139 204',
-    rev: 'M 290 124 C 205 124, 151 158, 151 204',
-    labelPos: [188, 142],
+    fwd: 'M 250 112 C 180 112, 139 150, 139 204',
+    rev: 'M 250 124 C 190 124, 151 158, 151 204',
+    labelPos: [176, 142],
   },
   'ceo-engineering': {
     fwd: 'M 404 156 L 404 204',
@@ -58,12 +58,12 @@ const EDGE_PATHS: Record<
     labelPos: [448, 182],
   },
   'ceo-workshop': {
-    fwd: 'M 530 112 C 625 112, 681 150, 681 204',
-    rev: 'M 530 124 C 615 124, 669 158, 669 204',
-    labelPos: [632, 142],
+    fwd: 'M 570 112 C 640 112, 681 150, 681 204',
+    rev: 'M 570 124 C 630 124, 669 158, 669 204',
+    labelPos: [644, 142],
   },
   'ceo-research': {
-    fwd: 'M 290 132 C 14 132, 8 518, 36 518',
+    fwd: 'M 250 132 C 14 132, 8 518, 36 518',
     labelPos: [54, 434],
   },
   'planning-engineering': {
@@ -81,13 +81,13 @@ const EDGE_PATHS: Record<
     labelPos: [512, 444],
   },
   'audit-ceo': {
-    fwd: 'M 784 518 C 814 518, 812 132, 530 132',
+    fwd: 'M 784 518 C 814 518, 812 132, 570 132',
     labelPos: [766, 434],
   },
 };
 
 const ROOM_BOX_LAYOUT: Record<string, React.CSSProperties> = {
-  executive: { left: 290, top: 72, width: 240 },
+  executive: { left: 250, top: 72, width: 320 },
   planning: { left: 16, top: 204, width: 246, minHeight: 212, maxHeight: 212, overflowY: 'auto' },
   engineering: { left: 287, top: 204, width: 246, minHeight: 212, maxHeight: 212, overflowY: 'auto' },
   workshop: { left: 558, top: 204, width: 246, minHeight: 212, maxHeight: 212, overflowY: 'auto' },
@@ -187,7 +187,7 @@ export const CompanyFloorplanModal: React.FC<Props> = ({
         ? 'Intel'
         : 'Ops';
     setHireRoomId(roomId);
-    setHireCallsign(`${prefix}-0${currentCount + 1}`);
+    setHireCallsign(`${prefix}-${String(currentCount + 1).padStart(2, '0')}`);
     setHireRole(
       roomId === 'planning'
         ? 'Systems Architect'
@@ -346,65 +346,62 @@ export const CompanyFloorplanModal: React.FC<Props> = ({
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
             <span className="cc-lane-pill green">
-              <span style={{ width: 6, height: 6, borderRadius: '50%', background: 'var(--sage)' }} />
+              <span aria-hidden="true" style={{ width: 6, height: 6, borderRadius: '50%', background: '#10B981' }} />
               <span>Green OK: {map?.greenCount ?? 0}</span>
             </span>
             <span className="cc-lane-pill red">
-              <span style={{ width: 6, height: 6, borderRadius: '50%', background: '#E11D48' }} />
+              <span aria-hidden="true" style={{ width: 6, height: 6, borderRadius: '50%', background: '#E11D48' }} />
               <span>Red REV: {map?.redCount ?? 0}</span>
             </span>
 
             <button
               type="button"
-              className="cc-btn"
-              style={{ minHeight: 32, padding: '0 10px', fontSize: '0.76rem' }}
+              className="cc-btn cc-action-compact"
               disabled={rehearsing}
               onClick={() => void triggerRehearsal('full_cycle')}
               title="Simulate zero-cost green multi-room highway traffic"
             >
-              <Sparkles size={13} color="var(--sage)" />
+              <Sparkles size={13} color="#10B981" aria-hidden="true" />
               <span>Rehearse Flow</span>
             </button>
 
             <button
               type="button"
-              className="cc-btn"
-              style={{ minHeight: 32, padding: '0 10px', fontSize: '0.76rem' }}
+              className="cc-btn cc-action-compact"
               disabled={rehearsing}
               onClick={() => void triggerRehearsal('jev_revision')}
               title="Simulate Jev-01 sending a RED revision packet back to Engineering"
             >
-              <AlertTriangle size={13} color="#E11D48" />
+              <AlertTriangle size={13} color="#E11D48" aria-hidden="true" />
               <span>Test Red Loop</span>
             </button>
 
             <button
               type="button"
-              className="cc-btn"
-              style={{ minHeight: 32, padding: '0 10px', fontSize: '0.76rem' }}
+              className="cc-btn cc-action-compact"
               onClick={() => setPausedMotion((v) => !v)}
             >
-              {pausedMotion ? <Play size={13} /> : <Pause size={13} />}
+              {pausedMotion ? <Play size={13} aria-hidden="true" /> : <Pause size={13} aria-hidden="true" />}
               <span>{pausedMotion ? 'Resume' : 'Pause'}</span>
             </button>
 
-            <div className="cc-seg-bar" style={{ padding: 2 }}>
+            <div className="cc-seg-bar" style={{ gap: 12, borderBottom: 'none', padding: '0 4px' }}>
               <button
                 type="button"
                 className={`cc-seg-btn ${viewMode === 'floorplan' ? 'active' : ''}`}
-                style={{ padding: '4px 9px', fontSize: '0.75rem' }}
+                style={{ padding: '6px 2px', fontSize: '0.78rem' }}
                 onClick={() => setViewMode('floorplan')}
               >
-                <LayoutGrid size={13} />
+                <LayoutGrid size={13} aria-hidden="true" />
                 <span>Map</span>
               </button>
               <button
                 type="button"
                 className={`cc-seg-btn ${viewMode === 'roster' ? 'active' : ''}`}
-                style={{ padding: '4px 9px', fontSize: '0.75rem' }}
+                style={{ padding: '6px 2px', fontSize: '0.78rem' }}
                 onClick={() => setViewMode('roster')}
               >
-                <List size={13} />
+                <List size={13} aria-hidden="true" />
                 <span>Roster</span>
               </button>
             </div>
@@ -413,33 +410,33 @@ export const CompanyFloorplanModal: React.FC<Props> = ({
               <>
                 <button
                   type="button"
-                  className="cc-btn"
-                  style={{ minHeight: 32, padding: '0 8px' }}
+                  className="cc-btn cc-action-compact"
+                  style={{ padding: '0 9px' }}
                   onClick={() => setZoom((z) => Math.max(0.8, Number((z - 0.1).toFixed(2))))}
                   aria-label="Zoom out"
                 >
-                  <ZoomOut size={14} />
+                  <ZoomOut size={14} aria-hidden="true" />
                 </button>
                 <button
                   type="button"
-                  className="cc-btn"
-                  style={{ minHeight: 32, padding: '0 8px' }}
+                  className="cc-btn cc-action-compact"
+                  style={{ padding: '0 9px' }}
                   onClick={() => setZoom((z) => Math.min(1.2, Number((z + 0.1).toFixed(2))))}
                   aria-label="Zoom in"
                 >
-                  <ZoomIn size={14} />
+                  <ZoomIn size={14} aria-hidden="true" />
                 </button>
               </>
             )}
 
             <button
               type="button"
-              className="cc-btn"
-              style={{ minHeight: 32, padding: '0 10px' }}
+              className="cc-btn cc-action-compact"
+              style={{ padding: '0 10px' }}
               onClick={onClose}
               aria-label="Close Company HQ Map"
             >
-              <X size={15} />
+              <X size={15} aria-hidden="true" />
             </button>
           </div>
         </header>
@@ -617,38 +614,41 @@ export const CompanyFloorplanModal: React.FC<Props> = ({
                 <div
                   style={{
                     position: 'absolute',
-                    left: '50%',
-                    top: 6,
-                    transform: 'translateX(-50%)',
-                    padding: '5px 14px',
-                    borderRadius: 999,
-                    border: '1px solid var(--hairline-strong)',
-                    background: 'var(--surface)',
-                    fontSize: '0.76rem',
-                    fontWeight: 700,
+                    left: 315,
+                    top: 4,
+                    width: 190,
+                    height: 34,
+                    borderBottom: '2px solid var(--amber)',
+                    background: 'var(--canvas)',
+                    fontFamily: 'var(--font-mono)',
+                    fontSize: '0.75rem',
+                    fontWeight: 600,
                     color: 'var(--ink-strong)',
                     display: 'inline-flex',
                     alignItems: 'center',
+                    justifyContent: 'center',
                     gap: 7,
                   }}
                 >
                   <span
+                    aria-hidden="true"
                     style={{
-                      width: 8,
-                      height: 8,
+                      width: 7,
+                      height: 7,
                       borderRadius: '50%',
                       background: 'var(--amber)',
                     }}
                   />
-                  <span>FOUNDER · You (Owner)</span>
+                  <span>FOUNDER · Owner</span>
                 </div>
 
-                {/* 6 Wired Company Rooms with Employee Desks Inside */}
+                {/* 6 Open Architectural Company Zones with Employee Stations Inside */}
                 {rooms.map((room) => {
                   const roomEmployees = employees.filter((e) => e.roomId === room.id);
                   const canHire = ['planning', 'engineering', 'workshop', 'research'].includes(
                     room.id
                   );
+                  const isExecSplit = room.id === 'executive' && roomEmployees.length >= 2;
                   return (
                     <section
                       key={room.id}
@@ -659,22 +659,32 @@ export const CompanyFloorplanModal: React.FC<Props> = ({
                       <div
                         style={{
                           display: 'flex',
-                          alignItems: 'center',
+                          alignItems: 'baseline',
                           justifyContent: 'space-between',
                           gap: 6,
+                          paddingBottom: 2,
                         }}
                       >
-                        <div>
+                        <div style={{ minWidth: 0 }}>
                           <div
                             style={{
-                              fontSize: '0.74rem',
-                              fontWeight: 800,
+                              fontFamily: 'var(--font-display)',
+                              fontSize: '0.84rem',
+                              fontWeight: 700,
+                              letterSpacing: '-0.015em',
                               color: 'var(--ink-strong)',
                             }}
                           >
-                            {room.name.toUpperCase()}
+                            {room.name}
                           </div>
-                          <div style={{ fontSize: '0.68rem', color: 'var(--ink-muted)' }}>
+                          <div
+                            style={{
+                              fontFamily: 'var(--font-mono)',
+                              fontSize: '0.67rem',
+                              fontVariantNumeric: 'tabular-nums',
+                              color: 'var(--ink-soft)',
+                            }}
+                          >
                             {room.teamName} · {roomEmployees.length}
                           </div>
                         </div>
@@ -683,17 +693,30 @@ export const CompanyFloorplanModal: React.FC<Props> = ({
                           <button
                             type="button"
                             className="cc-btn"
-                            style={{ minHeight: 24, padding: '0 7px', fontSize: '0.68rem' }}
+                            style={{
+                              minHeight: 24,
+                              padding: '0 7px',
+                              fontSize: '0.68rem',
+                              border: 'none',
+                              background: 'transparent',
+                              color: 'var(--ink-muted)',
+                            }}
                             onClick={() => openHireSheet(room.id, roomEmployees.length)}
                             title={`Hire another specialist into ${room.name}`}
                           >
-                            <Plus size={11} />
+                            <Plus size={11} aria-hidden="true" />
                             <span>Hire</span>
                           </button>
                         )}
                       </div>
 
-                      <div style={{ display: 'grid', gap: 5 }}>
+                      <div
+                        style={{
+                          display: 'grid',
+                          gridTemplateColumns: isExecSplit ? '1fr 1fr' : '1fr',
+                          gap: isExecSplit ? 8 : 2,
+                        }}
+                      >
                         {roomEmployees.map((emp) => renderEmployeeDesk(emp))}
                       </div>
                     </section>
@@ -703,7 +726,7 @@ export const CompanyFloorplanModal: React.FC<Props> = ({
             </div>
           ) : (
             /* Mobile-First & Keyboard Accessible Room-by-Room Roster View */
-            <div style={{ padding: 16, overflowY: 'auto', display: 'grid', gap: 12 }}>
+            <div style={{ padding: 18, overflowY: 'auto', display: 'grid', gap: 0 }}>
               {rooms.map((room) => {
                 const roomEmployees = employees.filter((e) => e.roomId === room.id);
                 const canHire = ['planning', 'engineering', 'workshop', 'research'].includes(
@@ -712,8 +735,12 @@ export const CompanyFloorplanModal: React.FC<Props> = ({
                 return (
                   <section
                     key={room.id}
-                    className="cc-panel"
-                    style={{ padding: 14, display: 'grid', gap: 10 }}
+                    style={{
+                      padding: '16px 0',
+                      borderBottom: '1px solid var(--hairline)',
+                      display: 'grid',
+                      gap: 8,
+                    }}
                   >
                     <div
                       style={{
@@ -724,26 +751,31 @@ export const CompanyFloorplanModal: React.FC<Props> = ({
                       }}
                     >
                       <div>
-                        <strong style={{ fontSize: '0.88rem', color: 'var(--ink-strong)' }}>
+                        <strong
+                          style={{
+                            fontFamily: 'var(--font-display)',
+                            fontSize: '0.94rem',
+                            color: 'var(--ink-strong)',
+                          }}
+                        >
                           {room.name} · {room.teamName}
                         </strong>
-                        <div style={{ fontSize: '0.75rem', color: 'var(--ink-muted)' }}>
+                        <div style={{ fontSize: '0.78rem', color: 'var(--ink-muted)' }}>
                           {room.subtitle}
                         </div>
                       </div>
                       {canHire && (
                         <button
                           type="button"
-                          className="cc-btn"
-                          style={{ minHeight: 34, padding: '0 10px', fontSize: '0.76rem' }}
+                          className="cc-btn cc-action-compact"
                           onClick={() => openHireSheet(room.id, roomEmployees.length)}
                         >
-                          <Plus size={13} />
+                          <Plus size={13} aria-hidden="true" />
                           <span>Hire</span>
                         </button>
                       )}
                     </div>
-                    <div style={{ display: 'grid', gap: 6 }}>
+                    <div style={{ display: 'grid', gap: 2 }}>
                       {roomEmployees.map((emp) => renderEmployeeDesk(emp))}
                     </div>
                   </section>
