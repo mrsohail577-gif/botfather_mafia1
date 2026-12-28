@@ -411,6 +411,66 @@ class HQCoreTests(unittest.TestCase):
         )
         self.assertEqual(client.post("/api/blueprints/g1/build").status_code, 401)
 
+    def test_company_org_map_callsigns_and_packet_bus(self) -> None:
+        from hq.company import normalize_sockets
+        from hq.org_map import (
+            MAX_HIGHWAY_PACKETS,
+            build_company_map_snapshot,
+            clear_highway_packets,
+            emit_rehearsal_traffic,
+            list_highway_packets,
+            record_highway_packet,
+        )
+
+        # Legacy sockets without callsign/roomId/reportsTo/targetGoal get deterministic defaults
+        sockets = normalize_sockets([
+            {"id": "planner", "name": "Planner Socket"},
+            {"id": "eng_2", "name": "Frontend Specialist", "category": "coding", "roomId": "invalid_room", "reportsTo": "eng_2"},
+        ])
+        by_id = {s["id"]: s for s in sockets}
+        self.assertEqual(by_id["planner"]["callsign"], "Mr. Alpha-1")
+        self.assertEqual(by_id["planner"]["roomId"], "planning")
+        self.assertEqual(by_id["coder"]["callsign"], "Eng-01")
+        self.assertEqual(by_id["jev"]["callsign"], "Jev-01")
+        self.assertEqual(by_id["jev"]["roomId"], "audit")
+        # Invalid roomId falls back via category ('coding' -> 'engineering'); self-reporting cycle resets to 'ceo'
+        self.assertEqual(by_id["eng_2"]["roomId"], "engineering")
+        self.assertEqual(by_id["eng_2"]["reportsTo"], "ceo")
+        self.assertTrue(len(by_id["eng_2"]["targetGoal"]) > 0)
+
+        # Bounded packet bus + strict per-owner isolation
+        clear_highway_packets("owner-a")
+        clear_highway_packets("owner-b")
+        for idx in range(MAX_HIGHWAY_PACKETS + 15):
+            record_highway_packet(
+                "owner-a",
+                from_node="ceo",
+                to_node="coder",
+                lane="green" if idx % 2 == 0 else "red",
+                kind="delegate",
+                label=f"Packet {idx}",
+            )
+        packets_a = list_highway_packets("owner-a", limit=100)
+        self.assertEqual(len(packets_a), MAX_HIGHWAY_PACKETS)
+        self.assertEqual(list_highway_packets("owner-b"), [])
+
+        # Rehearsal scenarios + snapshot assembly
+        clear_highway_packets("owner-a")
+        emit_rehearsal_traffic("owner-a", scenario="jev_revision")
+        snap = build_company_map_snapshot(
+            "owner-a",
+            sockets=sockets,
+            live_agents=[{"id": "orchestrator", "phase": "running", "progress": 60, "summary": "Coordinating build", "model": "DeepSeek Flash (V4.1)", "paused": False, "updatedAt": "12:00:00"}],
+            automations=[{"id": "a1", "name": "Morning Brief", "enabled": True}],
+            mcp_servers=[{"id": "m1", "name": "n8n MCP", "enabled": True, "tools": [{"name": "ping"}]}],
+        )
+        self.assertEqual(len(snap["rooms"]), 6)
+        self.assertGreater(snap["redCount"], 0)
+        self.assertGreater(snap["greenCount"], 0)
+        emp_ids = {e["id"] for e in snap["employees"]}
+        for expected_id in ("ceo", "planner", "coder", "eng_2", "ops_cron", "ops_mcp", "jev"):
+            self.assertIn(expected_id, emp_ids)
+
 
 if __name__ == "__main__":
     unittest.main()

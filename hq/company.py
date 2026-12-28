@@ -30,6 +30,10 @@ DEFAULT_SOCKETS: list[dict[str, Any]] = [
     {
         "id": "planner",
         "name": "Planner Socket",
+        "callsign": "Mr. Alpha-1",
+        "roomId": "planning",
+        "reportsTo": "ceo",
+        "targetGoal": "Deliver unambiguous architecture & milestone contracts with zero circular dependencies.",
         "category": "planning",
         "role": "Mission Architect & Delegator",
         "model": "Auto-Route",
@@ -48,6 +52,10 @@ DEFAULT_SOCKETS: list[dict[str, Any]] = [
     {
         "id": "coder",
         "name": "Coder Socket",
+        "callsign": "Eng-01",
+        "roomId": "engineering",
+        "reportsTo": "ceo",
+        "targetGoal": "Ship clean, sandbox-tested production code passing Jev >= 9.0/10.",
         "category": "coding",
         "role": "Senior Software Engineer",
         "model": "Auto-Route",
@@ -66,6 +74,10 @@ DEFAULT_SOCKETS: list[dict[str, Any]] = [
     {
         "id": "researcher",
         "name": "Researcher Socket",
+        "callsign": "Intel-01",
+        "roomId": "research",
+        "reportsTo": "ceo",
+        "targetGoal": "Back every technical or market claim with verified primary sources.",
         "category": "research",
         "role": "Evidence & Market Analyst",
         "model": "Auto-Route",
@@ -84,6 +96,10 @@ DEFAULT_SOCKETS: list[dict[str, Any]] = [
     {
         "id": "strategist",
         "name": "Strategist Socket",
+        "callsign": "Strat-01",
+        "roomId": "research",
+        "reportsTo": "ceo",
+        "targetGoal": "Produce decisive executive briefs with concrete next actions.",
         "category": "strategy",
         "role": "Executive Strategy & Writing",
         "model": "Auto-Route",
@@ -102,6 +118,10 @@ DEFAULT_SOCKETS: list[dict[str, Any]] = [
     {
         "id": "voice",
         "name": "Voice Socket",
+        "callsign": "Voice-01",
+        "roomId": "workshop",
+        "reportsTo": "ceo",
+        "targetGoal": "Respond naturally in 2-5 crisp spoken sentences with zero markdown noise.",
         "category": "voice",
         "role": "Speak & Listen Conversational Mode",
         "model": "Auto-Route",
@@ -120,6 +140,10 @@ DEFAULT_SOCKETS: list[dict[str, Any]] = [
     {
         "id": "jev",
         "name": "Jev Judge Socket",
+        "callsign": "Jev-01",
+        "roomId": "audit",
+        "reportsTo": "founder",
+        "targetGoal": "Audit every deliverable on 4 axes and return red revision packets below 8.0/10.",
         "category": "judge",
         "role": "4-Axis Supreme Quality Reviewer",
         "model": f"Custom: {JEV_PROVIDER_NAME}",
@@ -136,9 +160,21 @@ DEFAULT_SOCKETS: list[dict[str, Any]] = [
     },
 ]
 
+_CATEGORY_TO_ROOM: dict[str, str] = {
+    "planning": "planning",
+    "coding": "engineering",
+    "research": "research",
+    "strategy": "research",
+    "voice": "workshop",
+    "judge": "audit",
+    "custom": "engineering",
+}
+
+_VALID_SOCKET_ROOMS = ("planning", "engineering", "workshop", "research", "audit")
+
 
 def normalize_socket_item(raw: dict[str, Any], *, builtin_default: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Validate and normalize a single plug-and-play model socket."""
+    """Validate and normalize a single plug-and-play model socket (including HQ room & callsign metadata)."""
     base = dict(builtin_default or {})
     sid = sanitize_slug(str(raw.get("id") or base.get("id") or raw.get("name") or "worker"))[:48]
     is_jev = sid == "jev"
@@ -147,6 +183,31 @@ def normalize_socket_item(raw: dict[str, Any], *, builtin_default: dict[str, Any
     category = str(raw.get("category") or base.get("category") or "custom").strip().lower()[:32]
     if category not in ("planning", "coding", "research", "strategy", "voice", "judge", "custom"):
         category = "custom"
+
+    raw_room = str(raw.get("roomId") or base.get("roomId") or "").strip().lower()
+    if is_jev:
+        room_id = "audit"
+    elif raw_room in _VALID_SOCKET_ROOMS:
+        room_id = raw_room
+    else:
+        room_id = _CATEGORY_TO_ROOM.get(category, "engineering")
+
+    default_callsign = str(base.get("callsign") or sid.replace("_", "-").title())[:40]
+    callsign = str(raw.get("callsign") or default_callsign).strip()[:40] or default_callsign
+
+    raw_reports = sanitize_slug(str(raw.get("reportsTo") or base.get("reportsTo") or "ceo"))[:48]
+    if is_jev:
+        reports_to = "founder"
+    elif not raw_reports or raw_reports == sid:
+        reports_to = "ceo"
+    else:
+        reports_to = raw_reports
+
+    default_target = str(
+        base.get("targetGoal")
+        or f"Complete assigned {room_id} deliverables accurately within configured tool and budget limits."
+    )
+    target_goal = str(raw.get("targetGoal") or default_target).strip()[:300] or default_target
 
     model = (
         f"Custom: {JEV_PROVIDER_NAME}"
@@ -167,6 +228,10 @@ def normalize_socket_item(raw: dict[str, Any], *, builtin_default: dict[str, Any
     return {
         "id": sid,
         "name": name,
+        "callsign": callsign,
+        "roomId": room_id,
+        "reportsTo": reports_to,
+        "targetGoal": target_goal,
         "category": category,
         "role": role,
         "model": model,
