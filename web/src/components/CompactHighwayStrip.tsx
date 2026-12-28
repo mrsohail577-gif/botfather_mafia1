@@ -35,15 +35,16 @@ export const CompactHighwayStrip: React.FC<Props> = ({ liveAgents, onExpandMap }
             display: 'inline-flex',
             alignItems: 'center',
             gap: 6,
-            fontSize: '0.77rem',
-            fontWeight: 700,
+            fontFamily: 'var(--font-mono)',
+            fontSize: '0.75rem',
+            fontWeight: 600,
             color: 'var(--ink-strong)',
           }}
         >
-          <Network size={14} color="var(--amber)" />
+          <Network size={14} color="var(--amber)" aria-hidden="true" />
           <span>Founder</span>
         </span>
-        <ArrowRight size={13} color="var(--ink-soft)" aria-hidden="true" />
+        <ArrowRight size={12} color="var(--ink-soft)" aria-hidden="true" />
         <button
           type="button"
           className="cc-callsign-chip"
@@ -51,17 +52,18 @@ export const CompactHighwayStrip: React.FC<Props> = ({ liveAgents, onExpandMap }
           title="Inspect CEO · Botfather in Company HQ Map"
         >
           <span
+            aria-hidden="true"
             style={{
-              width: 7,
-              height: 7,
+              width: 6,
+              height: 6,
               borderRadius: '50%',
-              background: (liveAgents?.activeCount ?? 0) > 0 ? 'var(--sage)' : 'var(--amber)',
+              background: (liveAgents?.activeCount ?? 0) > 0 ? '#10B981' : 'var(--amber)',
             }}
           />
           <span>CEO · Botfather</span>
         </button>
 
-        <ArrowRight size={13} color="var(--ink-soft)" aria-hidden="true" />
+        <ArrowRight size={12} color="var(--ink-soft)" aria-hidden="true" />
 
         {featured.map((emp) => {
           const isRed = emp.phase === 'revising' || emp.phase === 'awaiting_approval';
@@ -75,11 +77,12 @@ export const CompactHighwayStrip: React.FC<Props> = ({ liveAgents, onExpandMap }
               title={`${emp.callsign} (${emp.role}) — ${emp.currentTask}`}
             >
               <span
+                aria-hidden="true"
                 style={{
                   width: 6,
                   height: 6,
                   borderRadius: '50%',
-                  background: isRed ? '#E11D48' : isWorking ? 'var(--sage)' : 'var(--ink-soft)',
+                  background: isRed ? '#E11D48' : isWorking ? '#10B981' : 'var(--ink-soft)',
                 }}
               />
               <span>{emp.callsign}</span>
@@ -90,22 +93,21 @@ export const CompactHighwayStrip: React.FC<Props> = ({ liveAgents, onExpandMap }
 
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
         <span className="cc-lane-pill green" title="Green outbound / approved packets in highway buffer">
-          <span style={{ width: 6, height: 6, borderRadius: '50%', background: 'var(--sage)' }} />
+          <span aria-hidden="true" style={{ width: 6, height: 6, borderRadius: '50%', background: '#10B981' }} />
           <span>{greenCount} OK</span>
         </span>
         {redCount > 0 && (
           <span className="cc-lane-pill red" title="Red revision / blocker packets requiring attention">
-            <span style={{ width: 6, height: 6, borderRadius: '50%', background: '#E11D48' }} />
+            <span aria-hidden="true" style={{ width: 6, height: 6, borderRadius: '50%', background: '#E11D48' }} />
             <span>{redCount} REV</span>
           </span>
         )}
         <button
           type="button"
-          className="cc-btn"
-          style={{ minHeight: 34, padding: '0 12px', fontSize: '0.78rem' }}
+          className="cc-btn cc-action-compact"
           onClick={() => onExpandMap()}
         >
-          <Maximize2 size={13} />
+          <Maximize2 size={13} aria-hidden="true" />
           <span>Expand HQ Map</span>
         </button>
       </div>

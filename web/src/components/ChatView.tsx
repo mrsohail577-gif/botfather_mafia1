@@ -366,7 +366,7 @@ export const ChatView: React.FC<Props> = ({
               }
             }}
           >
-            <option value="">Default Orchestrator</option>
+            <option value="">CEO Botfather (Auto-Delegate)</option>
             {sockets
               .filter((s) => s.enabled && !s.protectedModel)
               .map((s) => (

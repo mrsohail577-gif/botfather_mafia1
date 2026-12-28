@@ -306,7 +306,7 @@ export const App: React.FC = () => {
                   setInspectorOpen(false);
                 }}
               >
-                <Icon size={15} />
+                <Icon size={15} aria-hidden="true" />
                 <span>{item.label}</span>
               </button>
             );
@@ -314,7 +314,7 @@ export const App: React.FC = () => {
         </nav>
 
         <div className="cc-top-actions">
-          {/* Live Spend Shield Pill */}
+          {/* Live Spend Shield Telemetry Trigger */}
           {budget && (
             <button
               type="button"
@@ -330,7 +330,7 @@ export const App: React.FC = () => {
                   : 'Click to open Spend Shield & Usage Ledger.'
               }
             >
-              <span className={`cc-spend-dot ${dailyRatio >= 0.75 ? 'warn' : ''}`} />
+              <span className={`cc-spend-dot ${dailyRatio >= 0.75 ? 'warn' : ''}`} aria-hidden="true" />
               <span>${budget.todayUsd.toFixed(2)}</span>
               <span className="cc-spend-hide-sm" style={{ color: 'var(--ink-soft)' }}>
                 / ${budget.settings.dailyCapUsd.toFixed(2)}
@@ -339,13 +339,13 @@ export const App: React.FC = () => {
                 <span
                   className="cc-spend-hide-sm"
                   style={{
-                    color: 'var(--sage)',
+                    color: 'var(--sage-deep)',
                     fontSize: '0.7rem',
-                    fontWeight: 700,
+                    fontWeight: 600,
                     marginLeft: 2,
                   }}
                 >
-                  50% Off
+                  50% off
                 </span>
               )}
             </button>
@@ -358,7 +358,7 @@ export const App: React.FC = () => {
             onClick={() => openCompanyFloorplan('ceo')}
             title="Open full-screen Company HQ Floorplan & Two-Lane Agent Highway"
           >
-            <Network size={14} color="var(--amber)" />
+            <Network size={14} color="var(--amber)" aria-hidden="true" />
             <span className="cc-spend-hide-sm">HQ Map</span>
           </button>
 
@@ -372,6 +372,7 @@ export const App: React.FC = () => {
             <Activity
               size={14}
               color={liveAgents.activeCount > 0 ? 'var(--amber)' : 'var(--sage)'}
+              aria-hidden="true"
             />
             <span className="cc-spend-hide-sm">
               {liveAgents.activeCount > 0 ? `${liveAgents.activeCount} Active` : 'Live'}
