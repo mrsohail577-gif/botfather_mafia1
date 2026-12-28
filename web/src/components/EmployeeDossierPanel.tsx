@@ -31,6 +31,36 @@ interface Props {
   onUseInChat: (socketId: string) => void;
 }
 
+type DossierTab = 'overview' | 'skills' | 'lessons';
+
+const ROLE_SKILL_CATALOG: Record<string, Array<{ id: string; summary: string }>> = {
+  ceo: [
+    { id: 'ceo-research-eyes', summary: 'Multi-angle search, Tier-1 authority, recency & >=2 source cross-check' },
+    { id: 'ceo-critical-thinking', summary: 'MECE breakdown, >=2 options compared, pre-mortem & 1–4 bullet rule' },
+    { id: 'ceo-delegation-ops', summary: 'Single-agent fast path vs. max-3 room DAG with HR pre-launch gate' },
+    { id: 'ceo-feedback-evolution', summary: 'Converts Jev verdicts & Founder feedback into approved upgrade bullets' },
+  ],
+  hr: [
+    { id: 'hr-talent-architect', summary: 'Role specs, skill-gap audit, probation KPIs & room placement' },
+    { id: 'hr-skill-researcher', summary: 'Online/GitHub SOP synthesis into pure Markdown (no raw scripts)' },
+    { id: 'hr-security-vetting', summary: 'Zero-trust screen for prompt injection, exfil & standing_order tampering' },
+    { id: 'hr-cost-ops', summary: 'Pre-launch USD estimates on DeepSeek Flash (V4.1) & UK off-peak window' },
+    { id: 'hr-performance-coach', summary: 'Jev/error scorecards & 1–4 bullet upgrade proposals' },
+  ],
+  jev: [
+    { id: 'jev-compliance-gate', summary: '4-axis rubric + zero-tolerance Standing-Order & security BREACH lock' },
+  ],
+  planner: [
+    { id: 'ceo-delegation-ops', summary: 'Structured milestone planning & dynamic replanning on failures' },
+  ],
+  researcher: [
+    { id: 'ceo-research-eyes', summary: 'Verified Tier-1 source gathering & [UNVERIFIED] claim tagging' },
+  ],
+  strategist: [
+    { id: 'ceo-critical-thinking', summary: 'Option trade-offs, ROI analysis & pre-mortem risk review' },
+  ],
+};
+
 export const EmployeeDossierPanel: React.FC<Props> = ({
   token,
   employee,
@@ -45,6 +75,7 @@ export const EmployeeDossierPanel: React.FC<Props> = ({
   onUseInChat,
 }) => {
   const matchedSocket = sockets.find((s) => s.id === employee.socketId);
+  const [activeTab, setActiveTab] = useState<DossierTab>('overview');
   const [editing, setEditing] = useState(false);
   const [callsign, setCallsign] = useState(employee.callsign);
   const [role, setRole] = useState(employee.role);
@@ -79,6 +110,9 @@ export const EmployeeDossierPanel: React.FC<Props> = ({
       return matchSelf(p.fromNode) || matchSelf(p.toNode);
     })
     .slice(0, 8);
+
+  const alertLessons = empPackets.filter((p) => p.lane === 'red').slice(0, 5);
+  const roleSkills = ROLE_SKILL_CATALOG[employee.id] || [];
 
   const isRevising = employee.phase === 'revising' || employee.phase === 'awaiting_approval';
   const isWorking = ['thinking', 'running', 'auditing'].includes(employee.phase);
@@ -196,29 +230,42 @@ export const EmployeeDossierPanel: React.FC<Props> = ({
 
   return (
     <aside className="cc-dossier-pane" aria-label={`Employee dossier for ${employee.callsign}`}>
-      {/* Header: Callsign, Role, Room & Phase */}
+      {/* Flat Editorial Header */}
       <div
         style={{
           display: 'flex',
           alignItems: 'flex-start',
           justifyContent: 'space-between',
           gap: 10,
-          paddingBottom: 12,
-          borderBottom: '1px solid var(--hairline)',
         }}
       >
-        <div style={{ display: 'grid', gap: 2 }}>
-          <span style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--ink-muted)' }}>
+        <div style={{ display: 'grid', gap: 2, minWidth: 0 }}>
+          <span
+            style={{
+              fontFamily: 'var(--font-mono)',
+              fontSize: '0.72rem',
+              color: 'var(--ink-soft)',
+            }}
+          >
             {room ? `${room.name} · ${room.teamName}` : employee.roomId}
           </span>
-          <strong style={{ fontSize: '1.06rem', color: 'var(--ink-strong)' }}>
+          <strong
+            style={{
+              fontFamily: 'var(--font-display)',
+              fontSize: '1.22rem',
+              fontWeight: 800,
+              letterSpacing: '-0.025em',
+              color: 'var(--ink-strong)',
+            }}
+          >
             {employee.callsign}
           </strong>
-          <span style={{ fontSize: '0.8rem', color: 'var(--ink-muted)' }}>{employee.role}</span>
+          <span style={{ fontSize: '0.82rem', color: 'var(--ink-muted)' }}>{employee.role}</span>
         </div>
 
         <span className={`cc-lane-pill ${isRevising ? 'red' : 'green'}`}>
           <span
+            aria-hidden="true"
             style={{
               width: 6,
               height: 6,
@@ -226,7 +273,7 @@ export const EmployeeDossierPanel: React.FC<Props> = ({
               background: isRevising
                 ? '#E11D48'
                 : isWorking
-                ? 'var(--sage)'
+                ? '#10B981'
                 : employee.paused
                 ? 'var(--amber)'
                 : 'var(--ink-soft)',
@@ -236,13 +283,34 @@ export const EmployeeDossierPanel: React.FC<Props> = ({
         </span>
       </div>
 
+      {/* Inline Underline Tabs: Overview | SKILL.md | Lessons */}
+      <div className="cc-dossier-tabs" role="tablist" aria-label="Employee dossier sections">
+        {(
+          [
+            { id: 'overview', label: 'Overview' },
+            { id: 'skills', label: 'SKILL.md' },
+            { id: 'lessons', label: 'Lessons' },
+          ] as const
+        ).map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            role="tab"
+            aria-selected={activeTab === t.id}
+            className={`cc-dossier-tab ${activeTab === t.id ? 'active' : ''}`}
+            onClick={() => setActiveTab(t.id)}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
+
       {notice && (
         <div
           style={{
-            fontSize: '0.78rem',
-            padding: '8px 10px',
-            borderRadius: 9,
-            border: '1px solid var(--sage)',
+            fontSize: '0.79rem',
+            padding: '8px 0',
+            borderBottom: '1px solid #10B981',
             color: 'var(--ink-strong)',
           }}
         >
@@ -251,346 +319,376 @@ export const EmployeeDossierPanel: React.FC<Props> = ({
       )}
       {error && (
         <div
+          role="alert"
           style={{
-            fontSize: '0.78rem',
-            padding: '8px 10px',
-            borderRadius: 9,
-            border: '1px dashed #E11D48',
-            color: 'var(--ink-strong)',
+            fontSize: '0.79rem',
+            padding: '8px 0',
+            borderBottom: '1px dashed #E11D48',
+            color: '#E11D48',
           }}
         >
           {error}
         </div>
       )}
 
-      {/* Reporting Chain, Collaborators & Brain Model */}
-      <div
-        style={{
-          display: 'grid',
-          gap: 8,
-          padding: 12,
-          borderRadius: 12,
-          border: '1px solid var(--hairline-strong)',
-          background: 'var(--canvas)',
-          fontSize: '0.8rem',
-        }}
-      >
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-          <span style={{ color: 'var(--ink-muted)' }}>Reports To</span>
-          {supervisor ? (
-            <button
-              type="button"
-              className="cc-callsign-chip"
-              onClick={() => onSelectEmployee(supervisor.id)}
-            >
-              {supervisor.callsign}
-            </button>
-          ) : (
-            <strong style={{ color: 'var(--ink-strong)' }}>Founder · You</strong>
-          )}
-        </div>
-
-        <div style={{ display: 'grid', gap: 5 }}>
-          <span style={{ color: 'var(--ink-muted)' }}>Brain Socket</span>
-          {employee.editableSocket && !employee.protectedModel ? (
-            <select
-              aria-label="Assigned brain model"
-              className="bm-quiet-select"
-              style={{ width: '100%' }}
-              disabled={busy}
-              value={models.includes(employee.model) ? employee.model : 'Auto-Route'}
-              onChange={(e) => void handleModelSwap(e.target.value)}
-            >
-              {models.map((m) => (
-                <option key={m} value={m}>
-                  {m}
-                </option>
-              ))}
-            </select>
-          ) : (
-            <strong style={{ fontSize: '0.79rem', color: 'var(--ink-strong)' }}>
-              {employee.model}
-            </strong>
-          )}
-        </div>
-
-        {employee.collaborators.length > 0 && (
-          <div style={{ display: 'grid', gap: 5 }}>
-            <span style={{ color: 'var(--ink-muted)' }}>Active Collaborators</span>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
-              {employee.collaborators.map((cid) => {
-                const peer = byId.get(cid);
-                const label = cid === 'founder' ? 'Founder' : peer?.callsign || cid;
-                return peer ? (
-                  <button
-                    key={cid}
-                    type="button"
-                    className="cc-callsign-chip"
-                    onClick={() => onSelectEmployee(peer.id)}
-                  >
-                    {label}
-                  </button>
-                ) : (
-                  <span key={cid} className="cc-callsign-chip" style={{ cursor: 'default' }}>
-                    {label}
-                  </span>
-                );
-              })}
+      {activeTab === 'overview' && (
+        <>
+          {/* Live Task & Target KPI */}
+          <div className="cc-dossier-section">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span className="cc-dossier-label">Current Live Task</span>
+              <span
+                className="cc-mono-value"
+                style={{ fontSize: '0.76rem', color: 'var(--ink-muted)', fontWeight: 600 }}
+              >
+                {employee.progress}%
+              </span>
+            </div>
+            <p style={{ margin: 0, fontSize: '0.84rem', color: 'var(--ink-strong)', lineHeight: 1.5 }}>
+              {employee.currentTask}
+            </p>
+            <div className="cc-meter-track">
+              <div
+                className={`cc-meter-fill ${isRevising ? 'danger' : ''}`}
+                style={{ width: `${Math.max(4, employee.progress)}%` }}
+              />
+            </div>
+            <div style={{ fontSize: '0.8rem', color: 'var(--ink-muted)', lineHeight: 1.45 }}>
+              <strong style={{ color: 'var(--ink-strong)' }}>Target KPI:</strong>{' '}
+              <span className="cc-mono-value" style={{ fontSize: '0.77rem' }}>
+                {employee.targetGoal}
+              </span>
             </div>
           </div>
-        )}
-      </div>
 
-      {/* Live Task & Target KPI */}
-      <div
-        style={{
-          display: 'grid',
-          gap: 8,
-          padding: 12,
-          borderRadius: 12,
-          border: '1px solid var(--hairline-strong)',
-          background: 'var(--canvas)',
-        }}
-      >
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <strong style={{ fontSize: '0.8rem', color: 'var(--ink-strong)' }}>Current Live Task</strong>
-          <span
-            style={{
-              fontSize: '0.75rem',
-              fontVariantNumeric: 'tabular-nums',
-              color: 'var(--ink-muted)',
-              fontWeight: 600,
-            }}
-          >
-            {employee.progress}%
-          </span>
-        </div>
-        <p style={{ margin: 0, fontSize: '0.81rem', color: 'var(--ink-strong)', lineHeight: 1.45 }}>
-          {employee.currentTask}
-        </p>
-        <div className="cc-meter-track">
-          <div
-            className={`cc-meter-fill ${isRevising ? 'danger' : ''}`}
-            style={{ width: `${Math.max(4, employee.progress)}%` }}
-          />
-        </div>
-        <div style={{ fontSize: '0.78rem', color: 'var(--ink-muted)', lineHeight: 1.4 }}>
-          <strong style={{ color: 'var(--ink-strong)' }}>Target KPI:</strong> {employee.targetGoal}
-        </div>
-      </div>
-
-      {/* Responsibility Mandate & Progressive-Disclosure Editor */}
-      <div
-        style={{
-          display: 'grid',
-          gap: 8,
-          padding: 12,
-          borderRadius: 12,
-          border: '1px solid var(--hairline-strong)',
-          background: 'var(--canvas)',
-        }}
-      >
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <strong style={{ fontSize: '0.8rem', color: 'var(--ink-strong)' }}>Responsibility</strong>
-          {employee.editableSocket && (
-            <button
-              type="button"
-              className="cc-btn"
-              style={{ minHeight: 28, padding: '0 9px', fontSize: '0.74rem' }}
-              onClick={() => setEditing((v) => !v)}
-            >
-              <Pencil size={12} />
-              <span>{editing ? 'Cancel' : 'Edit'}</span>
-            </button>
-          )}
-        </div>
-
-        {!editing ? (
-          <p style={{ margin: 0, fontSize: '0.79rem', color: 'var(--ink-muted)', lineHeight: 1.48 }}>
-            {employee.responsibility || 'Specialist operator standing by for assigned room tasks.'}
-          </p>
-        ) : (
-          <form onSubmit={handleSaveProfile} style={{ display: 'grid', gap: 8 }}>
-            <input
-              type="text"
-              className="input-3d"
-              placeholder="Callsign (e.g. Mr. Alpha-1)"
-              value={callsign}
-              onChange={(e) => setCallsign(e.target.value)}
-            />
-            <input
-              type="text"
-              className="input-3d"
-              placeholder="Role Title"
-              value={role}
-              onChange={(e) => setRole(e.target.value)}
-            />
-            <textarea
-              className="input-3d"
-              rows={3}
-              placeholder="Responsibility & mindset"
-              value={responsibility}
-              onChange={(e) => setResponsibility(e.target.value)}
-            />
-            <input
-              type="text"
-              className="input-3d"
-              placeholder="Target KPI / Acceptance Goal"
-              value={targetGoal}
-              onChange={(e) => setTargetGoal(e.target.value)}
-            />
-            <button type="submit" className="cc-btn cc-btn-primary" disabled={busy}>
-              <Save size={13} />
-              <span>Save Dossier</span>
-            </button>
-          </form>
-        )}
-      </div>
-
-      {/* Equipped Skills & Sandboxed Tools */}
-      <div style={{ display: 'grid', gap: 6 }}>
-        <strong style={{ fontSize: '0.79rem', color: 'var(--ink-strong)' }}>
-          Equipped Skills &amp; Tools
-        </strong>
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
-          {(employee.tools.length > 0 ? employee.tools : ['reasoning_only']).map((t) => (
-            <span
-              key={t}
-              style={{
-                fontSize: '0.73rem',
-                padding: '3px 8px',
-                borderRadius: 7,
-                border: '1px solid var(--hairline-strong)',
-                background: 'var(--canvas)',
-                color: 'var(--ink-strong)',
-                fontFamily: 'var(--font-mono)',
-              }}
-            >
-              {t}
-            </span>
-          ))}
-        </div>
-      </div>
-
-      {/* Direct Controls: Command Chat, Pause/Resume, Steer & Custom Dismiss */}
-      <div style={{ display: 'grid', gap: 8 }}>
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-          {employee.socketId && !employee.protectedModel && (
-            <button
-              type="button"
-              className="cc-btn cc-btn-primary"
-              style={{ flex: 1 }}
-              onClick={() => onUseInChat(employee.socketId)}
-            >
-              <MessageSquare size={13} />
-              <span>Direct Order</span>
-            </button>
-          )}
-          <button
-            type="button"
-            className="cc-btn"
-            disabled={busy}
-            onClick={() => void handleControl(employee.paused ? 'resume' : 'pause')}
-          >
-            {employee.paused ? <Play size={13} /> : <Pause size={13} />}
-            <span>{employee.paused ? 'Resume' : 'Pause'}</span>
-          </button>
-          {matchedSocket && !matchedSocket.builtin && (
-            <button
-              type="button"
-              className="cc-btn"
-              disabled={busy}
-              onClick={() => void handleDismiss()}
-              title="Dismiss custom hired employee"
-            >
-              <Trash2 size={13} />
-            </button>
-          )}
-        </div>
-
-        <div style={{ display: 'flex', gap: 6 }}>
-          <input
-            type="text"
-            className="input-3d"
-            style={{ fontSize: '0.79rem', padding: '7px 10px' }}
-            placeholder={`Steer ${employee.callsign}...`}
-            value={steerNote}
-            onChange={(e) => setSteerNote(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') {
-                e.preventDefault();
-                void handleControl('steer');
-              }
-            }}
-          />
-          <button
-            type="button"
-            className="cc-btn cc-btn-accent"
-            disabled={busy || !steerNote.trim()}
-            onClick={() => void handleControl('steer')}
-            aria-label="Send steering directive"
-          >
-            <Send size={13} />
-          </button>
-        </div>
-      </div>
-
-      {/* Live Highway Traffic Involving This Agent */}
-      <div style={{ display: 'grid', gap: 6 }}>
-        <strong style={{ fontSize: '0.79rem', color: 'var(--ink-strong)' }}>
-          Agent Highway Packets (In / Out)
-        </strong>
-        {empPackets.length === 0 ? (
-          <div
-            style={{
-              fontSize: '0.77rem',
-              color: 'var(--ink-muted)',
-              padding: '10px 12px',
-              borderRadius: 10,
-              border: '1px solid var(--hairline)',
-              background: 'var(--canvas)',
-            }}
-          >
-            No recent packets for {employee.callsign}. Run an order or click Rehearse Flow above.
-          </div>
-        ) : (
-          <div style={{ display: 'grid', gap: 6 }}>
-            {empPackets.map((pkt) => {
-              const isOut =
-                pkt.fromNode === employee.id ||
-                (employee.id === 'ceo' && pkt.fromNode === 'orchestrator');
-              const isRed = pkt.lane === 'red';
-              return (
-                <div
-                  key={pkt.id}
-                  style={{
-                    padding: '8px 10px',
-                    borderRadius: 10,
-                    border: isRed
-                      ? '1px dashed #E11D48'
-                      : '1px solid var(--hairline-strong)',
-                    background: 'var(--canvas)',
-                    fontSize: '0.76rem',
-                    display: 'grid',
-                    gap: 2,
-                  }}
+          {/* Reporting Chain, Collaborators & Brain Model */}
+          <div className="cc-dossier-section" style={{ fontSize: '0.82rem' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+              <span className="cc-dossier-label">Reports To</span>
+              {supervisor ? (
+                <button
+                  type="button"
+                  className="cc-callsign-chip"
+                  onClick={() => onSelectEmployee(supervisor.id)}
                 >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: 6 }}>
-                    <span style={{ fontWeight: 700, color: 'var(--ink-strong)' }}>
-                      {isOut ? 'OUT' : 'IN'} · {isRed ? 'REV/ALERT' : 'OK'} · {pkt.fromNode} →{' '}
-                      {pkt.toNode}
+                  {supervisor.callsign}
+                </button>
+              ) : (
+                <strong style={{ color: 'var(--ink-strong)', fontSize: '0.8rem' }}>Founder · Owner</strong>
+              )}
+            </div>
+
+            <div style={{ display: 'grid', gap: 4 }}>
+              <span className="cc-dossier-label">Brain Socket</span>
+              {employee.editableSocket && !employee.protectedModel ? (
+                <select
+                  aria-label="Assigned brain model"
+                  className="bm-quiet-select"
+                  style={{ width: '100%', padding: '6px 4px', marginLeft: -4 }}
+                  disabled={busy}
+                  value={models.includes(employee.model) ? employee.model : 'Auto-Route'}
+                  onChange={(e) => void handleModelSwap(e.target.value)}
+                >
+                  {models.map((m) => (
+                    <option key={m} value={m}>
+                      {m}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <strong className="cc-mono-value" style={{ fontSize: '0.78rem', color: 'var(--ink-strong)' }}>
+                  {employee.model}
+                </strong>
+              )}
+            </div>
+
+            {employee.collaborators.length > 0 && (
+              <div style={{ display: 'grid', gap: 4 }}>
+                <span className="cc-dossier-label">Collaborators</span>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                  {employee.collaborators.map((cid) => {
+                    const peer = byId.get(cid);
+                    const label = cid === 'founder' ? 'Founder' : peer?.callsign || cid;
+                    return peer ? (
+                      <button
+                        key={cid}
+                        type="button"
+                        className="cc-callsign-chip"
+                        onClick={() => onSelectEmployee(peer.id)}
+                      >
+                        {label}
+                      </button>
+                    ) : (
+                      <span key={cid} className="cc-callsign-chip" style={{ cursor: 'default' }}>
+                        {label}
+                      </span>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Direct Controls: Command Chat, Pause/Resume, Steer & Dismiss */}
+          <div className="cc-dossier-section">
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+              {employee.socketId && !employee.protectedModel && (
+                <button
+                  type="button"
+                  className="cc-btn cc-btn-primary cc-action-compact"
+                  style={{ flex: 1 }}
+                  onClick={() => onUseInChat(employee.socketId)}
+                >
+                  <MessageSquare size={13} aria-hidden="true" />
+                  <span>Direct Order</span>
+                </button>
+              )}
+              <button
+                type="button"
+                className="cc-btn cc-action-compact"
+                disabled={busy}
+                onClick={() => void handleControl(employee.paused ? 'resume' : 'pause')}
+              >
+                {employee.paused ? <Play size={13} aria-hidden="true" /> : <Pause size={13} aria-hidden="true" />}
+                <span>{employee.paused ? 'Resume' : 'Pause'}</span>
+              </button>
+              {matchedSocket && !matchedSocket.builtin && (
+                <button
+                  type="button"
+                  className="cc-btn cc-action-compact"
+                  disabled={busy}
+                  onClick={() => void handleDismiss()}
+                  title="Dismiss custom hired employee"
+                  aria-label={`Dismiss ${employee.callsign}`}
+                >
+                  <Trash2 size={13} aria-hidden="true" />
+                </button>
+              )}
+            </div>
+
+            <div style={{ display: 'flex', gap: 8 }}>
+              <input
+                type="text"
+                className="input-3d"
+                style={{ fontSize: '0.8rem', padding: '8px 10px' }}
+                placeholder={`Steer ${employee.callsign}...`}
+                value={steerNote}
+                onChange={(e) => setSteerNote(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    void handleControl('steer');
+                  }
+                }}
+              />
+              <button
+                type="button"
+                className="cc-btn cc-btn-accent cc-action-compact"
+                disabled={busy || !steerNote.trim()}
+                onClick={() => void handleControl('steer')}
+                aria-label="Send steering directive"
+              >
+                <Send size={13} aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+
+          {/* Live Highway Packets */}
+          <div className="cc-dossier-section">
+            <span className="cc-dossier-label">Recent Highway Traffic</span>
+            {empPackets.length === 0 ? (
+              <div style={{ fontSize: '0.8rem', color: 'var(--ink-muted)', lineHeight: 1.45 }}>
+                No recent packets for {employee.callsign}. Run an order or click Rehearse Flow.
+              </div>
+            ) : (
+              <div style={{ display: 'grid' }}>
+                {empPackets.map((pkt) => {
+                  const isOut =
+                    pkt.fromNode === employee.id ||
+                    (employee.id === 'ceo' && pkt.fromNode === 'orchestrator');
+                  const isRed = pkt.lane === 'red';
+                  return (
+                    <div
+                      key={pkt.id}
+                      style={{
+                        padding: '8px 0',
+                        borderBottom: isRed
+                          ? '1px dashed #E11D48'
+                          : '1px solid var(--hairline)',
+                        fontSize: '0.78rem',
+                        display: 'grid',
+                        gap: 2,
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', gap: 6 }}>
+                        <span
+                          className="cc-mono-value"
+                          style={{
+                            fontWeight: 600,
+                            fontSize: '0.72rem',
+                            color: isRed ? '#E11D48' : 'var(--ink-strong)',
+                          }}
+                        >
+                          {isOut ? 'OUT' : 'IN'} · {isRed ? 'REV' : 'OK'} · {pkt.fromNode} → {pkt.toNode}
+                        </span>
+                        <span className="cc-mono-value" style={{ fontSize: '0.71rem', color: 'var(--ink-soft)' }}>
+                          {pkt.timestamp}
+                        </span>
+                      </div>
+                      <span style={{ color: 'var(--ink-muted)' }}>{pkt.label}</span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </>
+      )}
+
+      {activeTab === 'skills' && (
+        <>
+          <div className="cc-dossier-section">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span className="cc-dossier-label">Operating Mandate</span>
+              {employee.editableSocket && (
+                <button
+                  type="button"
+                  className="cc-btn cc-action-compact"
+                  style={{ border: 'none', background: 'transparent', padding: '0 6px' }}
+                  onClick={() => setEditing((v) => !v)}
+                >
+                  <Pencil size={12} aria-hidden="true" />
+                  <span>{editing ? 'Cancel' : 'Edit'}</span>
+                </button>
+              )}
+            </div>
+
+            {!editing ? (
+              <p style={{ margin: 0, fontSize: '0.83rem', color: 'var(--ink-muted)', lineHeight: 1.55 }}>
+                {employee.responsibility || 'Specialist operator standing by for assigned room tasks.'}
+              </p>
+            ) : (
+              <form onSubmit={handleSaveProfile} style={{ display: 'grid', gap: 8 }}>
+                <input
+                  type="text"
+                  className="input-3d"
+                  placeholder="Callsign (e.g. Mr. Alpha-1)"
+                  value={callsign}
+                  onChange={(e) => setCallsign(e.target.value)}
+                />
+                <input
+                  type="text"
+                  className="input-3d"
+                  placeholder="Role Title"
+                  value={role}
+                  onChange={(e) => setRole(e.target.value)}
+                />
+                <textarea
+                  className="input-3d"
+                  rows={3}
+                  placeholder="Responsibility & mindset"
+                  value={responsibility}
+                  onChange={(e) => setResponsibility(e.target.value)}
+                />
+                <input
+                  type="text"
+                  className="input-3d"
+                  placeholder="Target KPI / Acceptance Goal"
+                  value={targetGoal}
+                  onChange={(e) => setTargetGoal(e.target.value)}
+                />
+                <button type="submit" className="cc-btn cc-btn-primary cc-action-compact" disabled={busy}>
+                  <Save size={13} aria-hidden="true" />
+                  <span>Save Dossier</span>
+                </button>
+              </form>
+            )}
+          </div>
+
+          <div className="cc-dossier-section">
+            <span className="cc-dossier-label">Structured SKILL.md Manuals</span>
+            {roleSkills.length === 0 ? (
+              <p style={{ margin: 0, fontSize: '0.81rem', color: 'var(--ink-muted)', lineHeight: 1.5 }}>
+                No dedicated SKILL.md manual bound yet. HR-01 will draft and vet role skills during pre-launch planning.
+              </p>
+            ) : (
+              <div style={{ display: 'grid' }}>
+                {roleSkills.map((sk) => (
+                  <div
+                    key={sk.id}
+                    style={{
+                      padding: '8px 0',
+                      borderBottom: '1px solid var(--hairline)',
+                      display: 'grid',
+                      gap: 2,
+                    }}
+                  >
+                    <span className="cc-mono-value" style={{ fontSize: '0.78rem', fontWeight: 600, color: 'var(--ink-strong)' }}>
+                      {sk.id}.md
                     </span>
-                    <span style={{ color: 'var(--ink-soft)', fontFamily: 'var(--font-mono)' }}>
-                      {pkt.timestamp}
+                    <span style={{ fontSize: '0.79rem', color: 'var(--ink-muted)', lineHeight: 1.45 }}>
+                      {sk.summary}
                     </span>
                   </div>
-                  <span style={{ color: 'var(--ink-muted)' }}>{pkt.label}</span>
-                </div>
-              );
-            })}
+                ))}
+              </div>
+            )}
           </div>
-        )}
-      </div>
+
+          <div className="cc-dossier-section">
+            <span className="cc-dossier-label">Allowed Tool Boundaries</span>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+              {(employee.tools.length > 0 ? employee.tools : ['reasoning_only']).map((t) => (
+                <span
+                  key={t}
+                  className="cc-mono-value"
+                  style={{
+                    fontSize: '0.74rem',
+                    padding: '3px 8px',
+                    borderRadius: 6,
+                    background: 'var(--surface-subtle)',
+                    color: 'var(--ink-strong)',
+                  }}
+                >
+                  {t}
+                </span>
+              ))}
+            </div>
+          </div>
+        </>
+      )}
+
+      {activeTab === 'lessons' && (
+        <div className="cc-dossier-section">
+          <span className="cc-dossier-label">Living Lessons &amp; Compliance Notes</span>
+          {alertLessons.length === 0 ? (
+            <p style={{ margin: 0, fontSize: '0.82rem', color: 'var(--ink-muted)', lineHeight: 1.55 }}>
+              No active correction lessons yet for {employee.callsign}. When Jev-01 flags a revision or you share feedback, HR-01 distills approved lessons here so the team compounds over time.
+            </p>
+          ) : (
+            <div style={{ display: 'grid' }}>
+              {alertLessons.map((item) => (
+                <div
+                  key={item.id}
+                  style={{
+                    padding: '9px 0',
+                    borderBottom: '1px dashed #E11D48',
+                    display: 'grid',
+                    gap: 3,
+                  }}
+                >
+                  <span className="cc-mono-value" style={{ fontSize: '0.72rem', fontWeight: 600, color: '#E11D48' }}>
+                    {item.kind.toUpperCase()} · {item.timestamp}
+                  </span>
+                  <span style={{ fontSize: '0.81rem', color: 'var(--ink-strong)', lineHeight: 1.45 }}>
+                    {item.label}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
     </aside>
   );
 };
