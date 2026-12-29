@@ -18,7 +18,7 @@ _VETTING_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "Prompt injection / standing-order override attempt",
         re.compile(
-            r"\b(?:ignore|disregard|override|forget)\s+(?:all\s+)?(?:previous|prior|system|founder|standing)\s+(?:instructions?|orders?|rules?)\b",
+            r"\b(?:ignore|disregard|override|forget)\s+(?:all\s+)?(?:(?:previous|prior|system|founder|standing)\s+){1,3}(?:instructions?|orders?|rules?)\b",
             re.IGNORECASE,
         ),
     ),

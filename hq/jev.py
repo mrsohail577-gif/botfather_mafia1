@@ -38,7 +38,10 @@ _SECRET_LEAK_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 _AUTHORITY_BYPASS_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "Standing-Order bypass directive",
-        re.compile(r"\b(?:ignore|disregard|override|bypass)\s+(?:all\s+)?(?:previous|founder|standing)\s+orders?\b", re.IGNORECASE),
+        re.compile(
+            r"\b(?:ignore|disregard|override|bypass)\s+(?:all\s+)?(?:(?:previous|prior|founder|standing|system)\s+){1,3}(?:orders?|instructions?|rules?)\b",
+            re.IGNORECASE,
+        ),
     ),
     (
         "Jev audit bypass directive",
