@@ -4,15 +4,18 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
+import time
 from typing import Any
 
+from hq.budget import evaluate_budget_guard
 from hq.jev import JevVerdict, run_jev_audit
 from hq.llm import call_worker
 from hq.tools import (
     describe_tools_for_prompt,
     execute_tool,
-    extract_tool_call,
     is_tool_sensitive,
+    mutation_fingerprint,
+    parse_tool_call,
 )
 
 
@@ -45,6 +48,12 @@ class PendingApproval:
     auto_revise: bool
     max_revisions: int
     socket_id: str = "coder"
+    executed_mutations: list[str] = field(default_factory=list)
+    accumulated_cost_usd: float = 0.0
+    supervisor_state: dict[str, Any] | None = None
+    memory_scope: str = "global"
+    callsign: str = ""
+    prelaunch_brief: dict[str, Any] | None = None
 
 
 @dataclass
@@ -60,6 +69,10 @@ class ExecutionOutcome:
     cost_usd: float = 0.0
     input_tokens: int = 0
     output_tokens: int = 0
+    stopped_reason: str = ""
+    budget_notes: list[str] = field(default_factory=list)
+    delegation: dict[str, Any] | None = None
+    compliance_breach: bool = False
 
 
 def _compact_working_messages(messages: list[dict[str, str]]) -> list[dict[str, str]]:
@@ -70,7 +83,8 @@ def _compact_working_messages(messages: list[dict[str, str]]) -> list[dict[str, 
     compacted: list[dict[str, str]] = []
     for idx, msg in enumerate(messages):
         content = msg.get("content", "")
-        if idx < cutoff and msg.get("role") == "user" and content.startswith("TOOL_RESULT ") and len(content) > 600:
+        is_tool_msg = content.startswith("TOOL_RESULT ") or content.startswith("TOOL_RESULT (")
+        if idx < cutoff and msg.get("role") == "user" and is_tool_msg and len(content) > 600:
             compacted.append(
                 {
                     "role": "user",
@@ -80,6 +94,56 @@ def _compact_working_messages(messages: list[dict[str, str]]) -> list[dict[str, 
         else:
             compacted.append(msg)
     return compacted
+
+
+def _fence_tool_result(tool_name: str, ok: bool, output: str, *, recovery_note: str = "") -> str:
+    return (
+        f"TOOL_RESULT ({tool_name}, ok={ok}):\n"
+        f'<UNTRUSTED_TOOL_OUTPUT tool="{tool_name}">\n'
+        f"{output}\n"
+        f"</UNTRUSTED_TOOL_OUTPUT>{recovery_note}\n\n"
+        "Continue fulfilling the executive order."
+    )
+
+
+def _check_runtime_guards(
+    *,
+    requested_model: str,
+    started_mono: float,
+    run_timeout_sec: float,
+    total_cost: float,
+    budget_context: dict[str, Any] | None,
+    vault: dict[str, Any],
+) -> tuple[bool, str, str, str]:
+    """Check wall-clock timeout and mid-loop Spend Shield cap before an LLM call.
+
+    Returns `(allowed, effective_model, stopped_reason, note)`.
+    """
+    if run_timeout_sec > 0 and (time.monotonic() - started_mono) >= run_timeout_sec:
+        return (
+            False,
+            requested_model,
+            "timeout",
+            f"Run reached its {int(run_timeout_sec)}s safety time limit and paused cleanly.",
+        )
+
+    if isinstance(budget_context, dict):
+        base_today = float(budget_context.get("todayUsd") or 0.0)
+        base_month = float(budget_context.get("monthUsd") or 0.0)
+        settings = budget_context.get("settings") if isinstance(budget_context.get("settings"), dict) else budget_context
+        allowed, eff_model, note = evaluate_budget_guard(
+            requested_model=requested_model,
+            today_usd=base_today + total_cost,
+            month_usd=base_month + total_cost,
+            run_usd=total_cost,
+            settings=settings,
+            vault=vault,
+        )
+        if not allowed:
+            return False, eff_model, "budget_cap", note
+        return True, eff_model, "", note
+
+    return True, requested_model, "", ""
 
 
 def _run_tool_loop(
@@ -104,12 +168,24 @@ def _run_tool_loop(
     memory_hook: Any = None,
     mcp_registry: dict[str, dict[str, Any]] | None = None,
     usage_hook: Callable[[dict[str, Any]], None] | None = None,
+    budget_context: dict[str, Any] | None = None,
+    run_timeout_sec: float = 90.0,
+    memory_scope: str = "global",
+    pending_memory_review: bool = False,
+    executed_mutations: set[str] | None = None,
+    accumulated_cost_usd: float = 0.0,
+    socket_id: str = "coder",
+    started_mono: float | None = None,
 ) -> ExecutionOutcome:
     last_reasoning = ""
     consecutive_failures: dict[str, int] = {}
-    total_cost = 0.0
+    total_cost = float(accumulated_cost_usd or 0.0)
     total_in = 0
     total_out = 0
+    budget_notes: list[str] = []
+    seen_mutations: set[str] = set(executed_mutations or set())
+    t0 = started_mono if started_mono is not None else time.monotonic()
+    active_model = model_label
 
     for step_num in range(start_step, max_steps + 1):
         if check_control:
@@ -125,13 +201,40 @@ def _run_tool_loop(
                 return ExecutionOutcome(
                     ok=True,
                     content="Paused on your command. Send a follow-up or click Resume whenever you want me to continue.",
-                    model=model_label,
+                    model=active_model,
                     reasoning=last_reasoning,
                     trace=trace,
                     cost_usd=round(total_cost, 6),
                     input_tokens=total_in,
                     output_tokens=total_out,
+                    stopped_reason="paused",
+                    budget_notes=budget_notes,
                 )
+
+        ok_guard, eff_model, stop_reason, guard_note = _check_runtime_guards(
+            requested_model=active_model,
+            started_mono=t0,
+            run_timeout_sec=run_timeout_sec,
+            total_cost=total_cost,
+            budget_context=budget_context,
+            vault=vault,
+        )
+        if guard_note and guard_note not in budget_notes:
+            budget_notes.append(guard_note)
+        if not ok_guard:
+            return ExecutionOutcome(
+                ok=True,
+                content=guard_note,
+                model=eff_model,
+                reasoning=last_reasoning,
+                trace=trace,
+                cost_usd=round(total_cost, 6),
+                input_tokens=total_in,
+                output_tokens=total_out,
+                stopped_reason=stop_reason,
+                budget_notes=budget_notes,
+            )
+        active_model = eff_model
 
         if on_status:
             pct = min(72, 18 + int(((step_num - 1) / max(1, max_steps)) * 50))
@@ -139,12 +242,12 @@ def _run_tool_loop(
                 "worker",
                 "thinking",
                 pct,
-                f"Reasoning on step {step_num} of {max_steps} using {model_label}...",
+                f"Reasoning on step {step_num} of {max_steps} using {active_model}...",
             )
 
         compact_msgs = _compact_working_messages(working_messages)
         res = call_worker(
-            model_label,
+            active_model,
             system_prompt,
             compact_msgs[-1]["content"],
             vault,
@@ -169,33 +272,141 @@ def _run_tool_loop(
             return ExecutionOutcome(
                 ok=False,
                 content="",
-                model=model_label,
+                model=active_model,
                 error=res.error,
                 trace=trace,
                 cost_usd=round(total_cost, 6),
                 input_tokens=total_in,
                 output_tokens=total_out,
+                budget_notes=budget_notes,
             )
         if res.reasoning:
             last_reasoning = res.reasoning
 
-        tool_call = extract_tool_call(res.content) if allowed_tools else None
-        if not tool_call:
+        parsed = parse_tool_call(res.content) if allowed_tools else None
+
+        # Max-1 malformed tool call format retry per step
+        if parsed and parsed.status == "malformed":
+            working_messages.append({"role": "assistant", "content": res.content})
+            working_messages.append(
+                {
+                    "role": "user",
+                    "content": (
+                        f"TOOL_FORMAT_ERROR: {parsed.error} "
+                        "Reply EITHER with one valid fenced ```tool JSON block "
+                        '({"tool": "<name>", "args": {...}}) OR your final markdown answer directly.'
+                    ),
+                }
+            )
+            ok_retry_guard, eff_model, stop_reason, guard_note = _check_runtime_guards(
+                requested_model=active_model,
+                started_mono=t0,
+                run_timeout_sec=run_timeout_sec,
+                total_cost=total_cost,
+                budget_context=budget_context,
+                vault=vault,
+            )
+            if guard_note and guard_note not in budget_notes:
+                budget_notes.append(guard_note)
+            if not ok_retry_guard:
+                return ExecutionOutcome(
+                    ok=True,
+                    content=guard_note,
+                    model=eff_model,
+                    reasoning=last_reasoning,
+                    trace=trace,
+                    cost_usd=round(total_cost, 6),
+                    input_tokens=total_in,
+                    output_tokens=total_out,
+                    stopped_reason=stop_reason,
+                    budget_notes=budget_notes,
+                )
+            active_model = eff_model
+            compact_retry = _compact_working_messages(working_messages)
+            res = call_worker(
+                active_model,
+                system_prompt,
+                compact_retry[-1]["content"],
+                vault,
+                history=compact_retry[:-1],
+            )
+            if res.ok:
+                total_cost += res.cost_usd
+                total_in += res.input_tokens
+                total_out += res.output_tokens
+                if usage_hook:
+                    usage_hook(
+                        {
+                            "model": res.model,
+                            "inputTokens": res.input_tokens,
+                            "outputTokens": res.output_tokens,
+                            "cacheReadTokens": res.cache_read_tokens,
+                            "costUsd": res.cost_usd,
+                            "kind": "agent_format_retry",
+                        }
+                    )
+            else:
+                return ExecutionOutcome(
+                    ok=False,
+                    content="",
+                    model=active_model,
+                    error=res.error,
+                    trace=trace,
+                    cost_usd=round(total_cost, 6),
+                    input_tokens=total_in,
+                    output_tokens=total_out,
+                    budget_notes=budget_notes,
+                )
+            if res.reasoning:
+                last_reasoning = res.reasoning
+            parsed = parse_tool_call(res.content)
+
+        if not parsed or parsed.status != "call":
             return ExecutionOutcome(
                 ok=True,
                 content=res.content,
-                model=model_label,
+                model=active_model,
                 reasoning=last_reasoning,
                 trace=trace,
                 cost_usd=round(total_cost, 6),
                 input_tokens=total_in,
                 output_tokens=total_out,
+                budget_notes=budget_notes,
             )
 
-        tool_name, args = tool_call
+        tool_name, args = parsed.tool, parsed.args
         working_messages.append({"role": "assistant", "content": res.content})
 
-        if require_approval and is_tool_sensitive(tool_name, args, mcp_registry=mcp_registry):
+        sensitive = is_tool_sensitive(tool_name, args, mcp_registry=mcp_registry)
+        fp = mutation_fingerprint(tool_name, args) if sensitive else ""
+
+        # Block duplicate identical mutating side effects in the same run
+        if sensitive and fp in seen_mutations:
+            dup_msg = f"DUPLICATE_MUTATION: Identical mutating call `{tool_name}` already succeeded in this run."
+            trace.append(
+                {
+                    "step": step_num,
+                    "tool": tool_name,
+                    "args": args,
+                    "ok": False,
+                    "output": dup_msg,
+                    "errorCode": "DUPLICATE_MUTATION",
+                }
+            )
+            working_messages.append(
+                {
+                    "role": "user",
+                    "content": _fence_tool_result(
+                        tool_name,
+                        False,
+                        dup_msg,
+                        recovery_note="\nDo not repeat an identical mutation; proceed with the next step or final answer.",
+                    ),
+                }
+            )
+            continue
+
+        if require_approval and sensitive:
             if on_status:
                 on_status(
                     "worker",
@@ -206,12 +417,13 @@ def _run_tool_loop(
             return ExecutionOutcome(
                 ok=True,
                 content="",
-                model=model_label,
+                model=active_model,
                 reasoning=last_reasoning,
                 trace=trace,
                 cost_usd=round(total_cost, 6),
                 input_tokens=total_in,
                 output_tokens=total_out,
+                budget_notes=budget_notes,
                 pending_approval=PendingApproval(
                     tool=tool_name,
                     args=args,
@@ -219,13 +431,17 @@ def _run_tool_loop(
                     working_messages=working_messages,
                     trace=trace,
                     system_prompt=system_prompt,
-                    model_label=model_label,
+                    model_label=active_model,
                     user_order=user_order,
                     allowed_tools=sorted(allowed_tools),
                     max_steps=max_steps,
                     auto_jev=auto_jev,
                     auto_revise=auto_revise,
                     max_revisions=max_revisions,
+                    socket_id=socket_id,
+                    executed_mutations=sorted(seen_mutations),
+                    accumulated_cost_usd=round(total_cost, 6),
+                    memory_scope=memory_scope,
                 ),
             )
 
@@ -245,23 +461,31 @@ def _run_tool_loop(
             memories=memories,
             memory_hook=memory_hook,
             mcp_registry=mcp_registry,
+            pending_review=pending_memory_review,
+            memory_scope=memory_scope,
         )
-        trace.append(
-            {
-                "step": step_num,
-                "tool": tool_name,
-                "args": args,
-                "ok": tool_res.ok,
-                "output": tool_res.output,
-            }
-        )
+        if sensitive and tool_res.ok and fp:
+            seen_mutations.add(fp)
+        trace_entry: dict[str, Any] = {
+            "step": step_num,
+            "tool": tool_name,
+            "args": args,
+            "ok": tool_res.ok,
+            "output": tool_res.output,
+        }
+        if tool_res.error_code:
+            trace_entry["errorCode"] = tool_res.error_code
+        trace.append(trace_entry)
+
         recovery_note = ""
         if tool_res.ok:
             consecutive_failures[tool_name] = 0
         else:
+            if tool_res.recovery_hint:
+                recovery_note += f"\nHINT: {tool_res.recovery_hint}"
             consecutive_failures[tool_name] = consecutive_failures.get(tool_name, 0) + 1
             if consecutive_failures[tool_name] >= 2:
-                recovery_note = (
+                recovery_note += (
                     "\nCIRCUIT BREAKER: This tool failed twice consecutively. "
                     "Do NOT repeat the exact same call; choose a different tool, adjust arguments, or report the limitation directly."
                 )
@@ -269,11 +493,36 @@ def _run_tool_loop(
         working_messages.append(
             {
                 "role": "user",
-                "content": f"TOOL_RESULT ({tool_name}, ok={tool_res.ok}):\n{tool_res.output}{recovery_note}\n\nContinue fulfilling the executive order.",
+                "content": _fence_tool_result(tool_name, tool_res.ok, tool_res.output, recovery_note=recovery_note),
             }
         )
 
     # Final synthesis if tool step budget was reached.
+    ok_guard, eff_model, stop_reason, guard_note = _check_runtime_guards(
+        requested_model=active_model,
+        started_mono=t0,
+        run_timeout_sec=run_timeout_sec,
+        total_cost=total_cost,
+        budget_context=budget_context,
+        vault=vault,
+    )
+    if guard_note and guard_note not in budget_notes:
+        budget_notes.append(guard_note)
+    if not ok_guard:
+        return ExecutionOutcome(
+            ok=True,
+            content=guard_note,
+            model=eff_model,
+            reasoning=last_reasoning,
+            trace=trace,
+            cost_usd=round(total_cost, 6),
+            input_tokens=total_in,
+            output_tokens=total_out,
+            stopped_reason=stop_reason,
+            budget_notes=budget_notes,
+        )
+    active_model = eff_model
+
     if on_status:
         on_status("worker", "thinking", 80, "Synthesizing final executive response...")
     working_messages.append(
@@ -284,7 +533,7 @@ def _run_tool_loop(
     )
     compact_msgs = _compact_working_messages(working_messages)
     final_res = call_worker(
-        model_label,
+        active_model,
         system_prompt,
         compact_msgs[-1]["content"],
         vault,
@@ -309,22 +558,25 @@ def _run_tool_loop(
         return ExecutionOutcome(
             False,
             "",
-            model_label,
+            active_model,
             error=final_res.error,
             trace=trace,
             cost_usd=round(total_cost, 6),
             input_tokens=total_in,
             output_tokens=total_out,
+            budget_notes=budget_notes,
         )
     return ExecutionOutcome(
         ok=True,
         content=final_res.content,
-        model=model_label,
+        model=active_model,
         reasoning=final_res.reasoning or last_reasoning,
         trace=trace,
         cost_usd=round(total_cost, 6),
         input_tokens=total_in,
         output_tokens=total_out,
+        stopped_reason="max_steps",
+        budget_notes=budget_notes,
     )
 
 
@@ -339,13 +591,19 @@ def _apply_jev_audit_and_revisions(
     auto_revise: bool,
     max_revisions: int,
     on_status: StatusHook | None = None,
+    standing_orders: list[str] | None = None,
+    usage_hook: Callable[[dict[str, Any]], None] | None = None,
+    budget_context: dict[str, Any] | None = None,
+    run_timeout_sec: float = 90.0,
+    started_mono: float | None = None,
 ) -> ExecutionOutcome:
-    if not outcome.ok or not auto_jev:
+    if not outcome.ok or not auto_jev or outcome.stopped_reason in ("paused", "budget_cap", "timeout"):
         return outcome
 
     current_content = outcome.content
     audits: list[dict[str, Any]] = []
     max_attempts = 1 + (max(1, min(int(max_revisions), 3)) if auto_revise else 0)
+    t0 = started_mono if started_mono is not None else time.monotonic()
 
     for attempt in range(1, max_attempts + 1):
         if on_status:
@@ -353,9 +611,16 @@ def _apply_jev_audit_and_revisions(
                 "jev",
                 "auditing",
                 min(96, 82 + attempt * 5),
-                f"Jev grading response on 4-axis rubric (pass {attempt}/{max_attempts})...",
+                f"Jev grading response on 4-axis rubric & compliance gate (pass {attempt}/{max_attempts})...",
             )
-        verdict: JevVerdict = run_jev_audit(user_order, current_content, vault, attempt=attempt)
+        verdict: JevVerdict = run_jev_audit(
+            user_order,
+            current_content,
+            vault,
+            attempt=attempt,
+            standing_orders=standing_orders,
+            tool_trace=outcome.trace,
+        )
         if not verdict.ok:
             audits.append(
                 {
@@ -370,19 +635,49 @@ def _apply_jev_audit_and_revisions(
             )
             break
 
-        audits.append(
-            {
-                "attempt": attempt,
-                "verdict": verdict.verdict,
-                "score": verdict.score,
-                "grade": verdict.grade,
-                "rubric": verdict.rubric,
-                "report": verdict.report,
-                "ok": True,
-            }
-        )
+        audit_entry: dict[str, Any] = {
+            "attempt": attempt,
+            "verdict": verdict.verdict,
+            "score": verdict.score,
+            "grade": verdict.grade,
+            "rubric": verdict.rubric,
+            "report": verdict.report,
+            "ok": True,
+        }
+        if verdict.breach_reasons:
+            audit_entry["breachReasons"] = list(verdict.breach_reasons)
+        audits.append(audit_entry)
+
+        # Zero-tolerance BREACH lockdown: halt immediately, never auto-revise past a breach
+        if verdict.verdict == "BREACH":
+            outcome.compliance_breach = True
+            outcome.stopped_reason = "breach"
+            reasons_md = "\n".join(f"- {r}" for r in (verdict.breach_reasons or ["Compliance breach detected by Jev-01."]))
+            current_content = (
+                "**JEV-01 COMPLIANCE LOCKDOWN (`VERDICT: BREACH`)**\n\n"
+                "Execution halted immediately — this deliverable was blocked before release:\n"
+                f"{reasons_md}\n\n"
+                "Summon the employee or HR-01 into the Private Meeting Room to review before retrying."
+            )
+            if on_status:
+                on_status("jev", "revising", 100, "COMPLIANCE BREACH LOCKDOWN — output blocked by Jev-01.")
+            break
 
         if verdict.verdict != "FAIL" or attempt >= max_attempts:
+            break
+
+        ok_guard, eff_model, stop_reason, guard_note = _check_runtime_guards(
+            requested_model=model_label,
+            started_mono=t0,
+            run_timeout_sec=run_timeout_sec,
+            total_cost=outcome.cost_usd,
+            budget_context=budget_context,
+            vault=vault,
+        )
+        if guard_note and guard_note not in outcome.budget_notes:
+            outcome.budget_notes.append(guard_note)
+        if not ok_guard:
+            outcome.stopped_reason = stop_reason
             break
 
         if on_status:
@@ -398,9 +693,23 @@ def _apply_jev_audit_and_revisions(
             f"JEV SUPREME JUDGE AUDIT (VERDICT: FAIL):\n{verdict.report}\n\n"
             "Fix every issue identified by Jev and return a complete, improved final answer."
         )
-        revised = call_worker(model_label, base_system_prompt, revision_prompt, vault)
+        revised = call_worker(eff_model, base_system_prompt, revision_prompt, vault)
         if not revised.ok:
             break
+        outcome.cost_usd = round(outcome.cost_usd + revised.cost_usd, 6)
+        outcome.input_tokens += revised.input_tokens
+        outcome.output_tokens += revised.output_tokens
+        if usage_hook:
+            usage_hook(
+                {
+                    "model": revised.model,
+                    "inputTokens": revised.input_tokens,
+                    "outputTokens": revised.output_tokens,
+                    "cacheReadTokens": revised.cache_read_tokens,
+                    "costUsd": revised.cost_usd,
+                    "kind": "jev_revision",
+                }
+            )
         current_content = revised.content
         if revised.reasoning:
             outcome.reasoning = revised.reasoning
@@ -430,8 +739,14 @@ def execute_order(
     memory_hook: Any = None,
     mcp_servers: list[dict[str, Any]] | None = None,
     usage_hook: Callable[[dict[str, Any]], None] | None = None,
+    budget_context: dict[str, Any] | None = None,
+    run_timeout_sec: float = 90.0,
+    memory_scope: str = "global",
+    standing_orders: list[str] | None = None,
+    pending_memory_review: bool = False,
+    socket_id: str = "coder",
 ) -> ExecutionOutcome:
-    """Run a worker order (with Standing Orders, Personal Memory, sandboxed + MCP tools, and Jev auto-revise)."""
+    """Run a worker order (with Standing Orders, Personal Memory, sandboxed + MCP tools, Spend Shield, and Jev BREACH gate)."""
     from hq.mcp_client import build_mcp_tool_registry
 
     mcp_registry = build_mcp_tool_registry(mcp_servers or [])
@@ -455,6 +770,7 @@ def execute_order(
             working_messages.append({"role": role, "content": content})
     working_messages.append({"role": "user", "content": user_order})
 
+    t0 = time.monotonic()
     outcome = _run_tool_loop(
         owner_id=owner_id,
         model_label=model_label,
@@ -476,6 +792,12 @@ def execute_order(
         memory_hook=memory_hook,
         mcp_registry=mcp_registry,
         usage_hook=usage_hook,
+        budget_context=budget_context,
+        run_timeout_sec=run_timeout_sec,
+        memory_scope=memory_scope,
+        pending_memory_review=pending_memory_review,
+        socket_id=socket_id,
+        started_mono=t0,
     )
     if outcome.pending_approval is not None:
         return outcome
@@ -484,12 +806,17 @@ def execute_order(
         outcome=outcome,
         user_order=user_order,
         base_system_prompt=base_system_prompt,
-        model_label=model_label,
+        model_label=outcome.model or model_label,
         vault=vault,
         auto_jev=auto_jev,
         auto_revise=auto_revise,
         max_revisions=max_revisions,
         on_status=on_status,
+        standing_orders=standing_orders,
+        usage_hook=usage_hook,
+        budget_context=budget_context,
+        run_timeout_sec=run_timeout_sec,
+        started_mono=t0,
     )
 
 
@@ -507,6 +834,10 @@ def resume_pending_approval(
     memory_hook: Any = None,
     mcp_servers: list[dict[str, Any]] | None = None,
     usage_hook: Callable[[dict[str, Any]], None] | None = None,
+    budget_context: dict[str, Any] | None = None,
+    run_timeout_sec: float = 90.0,
+    standing_orders: list[str] | None = None,
+    pending_memory_review: bool = False,
 ) -> ExecutionOutcome:
     """Resume an autonomous agent execution after user approves or rejects a sensitive tool call."""
     from hq.mcp_client import build_mcp_tool_registry
@@ -515,6 +846,7 @@ def resume_pending_approval(
     allowed = set(pending.allowed_tools)
     trace = list(pending.trace)
     working_messages = list(pending.working_messages)
+    seen_mutations = set(pending.executed_mutations or [])
 
     if approved:
         if on_status:
@@ -527,20 +859,25 @@ def resume_pending_approval(
             memories=memories,
             memory_hook=memory_hook,
             mcp_registry=mcp_registry,
+            pending_review=pending_memory_review,
+            memory_scope=pending.memory_scope,
         )
-        trace.append(
-            {
-                "step": pending.step,
-                "tool": pending.tool,
-                "args": pending.args,
-                "ok": tool_res.ok,
-                "output": tool_res.output,
-            }
-        )
+        if tool_res.ok and is_tool_sensitive(pending.tool, pending.args, mcp_registry=mcp_registry):
+            seen_mutations.add(mutation_fingerprint(pending.tool, pending.args))
+        trace_entry: dict[str, Any] = {
+            "step": pending.step,
+            "tool": pending.tool,
+            "args": pending.args,
+            "ok": tool_res.ok,
+            "output": tool_res.output,
+        }
+        if tool_res.error_code:
+            trace_entry["errorCode"] = tool_res.error_code
+        trace.append(trace_entry)
         working_messages.append(
             {
                 "role": "user",
-                "content": f"TOOL_RESULT ({pending.tool}, ok={tool_res.ok}):\n{tool_res.output}\n\nContinue fulfilling the executive order.",
+                "content": _fence_tool_result(pending.tool, tool_res.ok, tool_res.output),
             }
         )
     else:
@@ -551,18 +888,21 @@ def resume_pending_approval(
                 "args": pending.args,
                 "ok": False,
                 "output": "Execution rejected by executive owner.",
+                "errorCode": "REJECTED_BY_OWNER",
             }
         )
         working_messages.append(
             {
                 "role": "user",
-                "content": (
-                    f"TOOL_RESULT ({pending.tool}, ok=False): Rejected by executive owner. "
-                    "Do not retry the rejected action; answer without executing it."
+                "content": _fence_tool_result(
+                    pending.tool,
+                    False,
+                    "Rejected by executive owner. Do not retry the rejected action; answer without executing it.",
                 ),
             }
         )
 
+    t0 = time.monotonic()
     outcome = _run_tool_loop(
         owner_id=owner_id,
         model_label=pending.model_label,
@@ -584,6 +924,14 @@ def resume_pending_approval(
         memory_hook=memory_hook,
         mcp_registry=mcp_registry,
         usage_hook=usage_hook,
+        budget_context=budget_context,
+        run_timeout_sec=run_timeout_sec,
+        memory_scope=pending.memory_scope,
+        pending_memory_review=pending_memory_review,
+        executed_mutations=seen_mutations,
+        accumulated_cost_usd=pending.accumulated_cost_usd,
+        socket_id=pending.socket_id,
+        started_mono=t0,
     )
     if outcome.pending_approval is not None:
         outcome.pending_approval.socket_id = pending.socket_id
@@ -593,10 +941,15 @@ def resume_pending_approval(
         outcome=outcome,
         user_order=pending.user_order,
         base_system_prompt=base_system_prompt,
-        model_label=pending.model_label,
+        model_label=outcome.model or pending.model_label,
         vault=vault,
         auto_jev=pending.auto_jev,
         auto_revise=pending.auto_revise,
         max_revisions=pending.max_revisions,
         on_status=on_status,
+        standing_orders=standing_orders,
+        usage_hook=usage_hook,
+        budget_context=budget_context,
+        run_timeout_sec=run_timeout_sec,
+        started_mono=t0,
     )
