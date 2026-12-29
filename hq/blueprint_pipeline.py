@@ -330,6 +330,7 @@ def execute_blueprint_build(
     on_checkpoint: Callable[[dict[str, Any]], None] | None = None,
     memory_hook: Any = None,
     usage_hook: Callable[[dict[str, Any]], None] | None = None,
+    budget_context: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Stage 3 & 4: Autonomous DeepSeek V4.1 Coding Worker executes blueprint milestones with real workspace write & tests."""
     steps: list[dict[str, Any]] = [dict(st) for st in (goal.get("steps") or [])]
@@ -372,7 +373,7 @@ def execute_blueprint_build(
             + f"CURRENT MILESTONE (#{st['index']} — {st['title']}):\n{st['instruction']}\n\n"
             f"Write all project files inside `projects/{slug}/` using workspace_write and verify logic with python_exec when appropriate."
         )
-        mem_block = build_memory_context_block(memories, step_prompt)
+        mem_block = build_memory_context_block(memories, step_prompt, scope=f"project:{slug}")
         system_prompt = (
             "You are the Autonomous Headless Coding Worker of Botfather Mafia (DeepSeek V4.1 Harness). "
             f"Deliver clean, complete, verified code inside `projects/{slug}/`.{mem_block}"
@@ -390,6 +391,7 @@ def execute_blueprint_build(
         last_err = ""
         ok_step = False
         step_out = ""
+        budget_halted = False
         for attempt in range(1, 3):
             st["attempts"] = int(st.get("attempts") or 0) + 1
             prompt_try = (
@@ -413,8 +415,16 @@ def execute_blueprint_build(
                 memory_hook=memory_hook,
                 mcp_servers=mcp_servers,
                 usage_hook=usage_hook,
+                budget_context=budget_context,
+                memory_scope=f"project:{slug}",
+                pending_memory_review=True,
+                socket_id="coder",
             )
             run_cost += float(outcome.cost_usd or 0.0)
+            if outcome.stopped_reason == "budget_cap":
+                last_err = outcome.content or "Spend Shield paused build."
+                budget_halted = True
+                break
             if outcome.ok and outcome.content.strip():
                 ok_step = True
                 step_out = outcome.content.strip()
@@ -429,13 +439,13 @@ def execute_blueprint_build(
             st["updatedAt"] = utc_now_iso()
             completed_summaries.append(f"Step {st['index']} ({st['title']}): {step_out[:900]}")
         else:
-            st["status"] = "failed"
+            st["status"] = "pending" if budget_halted else "failed"
             st["error"] = last_err
             st["model"] = coder_model
             st["updatedAt"] = utc_now_iso()
             goal["steps"] = steps
             goal["estimatedCostUsd"] = round(run_cost, 6)
-            goal["status"] = "paused_error"
+            goal["status"] = "paused_budget" if budget_halted else "paused_error"
             goal["updatedAt"] = utc_now_iso()
             if on_checkpoint:
                 on_checkpoint(goal)

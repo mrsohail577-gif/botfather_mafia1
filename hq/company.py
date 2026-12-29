@@ -372,11 +372,34 @@ def run_company_mission(
     max_revisions: int = 2,
     on_status: SocketStatusHook | None = None,
     check_control: SocketControlHook | None = None,
+    memories: list[dict[str, Any]] | None = None,
+    memory_hook: Any = None,
+    mcp_servers: list[dict[str, Any]] | None = None,
+    usage_hook: Callable[[dict[str, Any]], None] | None = None,
+    budget_context: dict[str, Any] | None = None,
 ) -> MissionOutcome:
-    """Execute a Plug-and-Play Multi-Agent Company Mission across customized sockets."""
+    """Execute a Plug-and-Play Multi-Agent Company Mission across customized sockets with full governance."""
+    from hq.budget import evaluate_budget_guard
+    from hq.memory import build_memory_context_block
+
     by_id = {s["id"]: s for s in sockets}
     planner = by_id.get("planner") or DEFAULT_SOCKETS[0]
     jev_socket = by_id.get("jev") or DEFAULT_SOCKETS[-1]
+
+    standing_orders = [
+        str(m.get("content") or "").strip()
+        for m in (memories or [])
+        if isinstance(m, dict) and m.get("kind") == "standing_order" and m.get("active", True) and str(m.get("reviewStatus") or "approved") != "pending"
+    ]
+    mem_block = build_memory_context_block(memories or [], mission)
+    mission_cost = 0.0
+
+    def _pending_memory_hook(payload: dict[str, Any]) -> dict[str, Any]:
+        if not callable(memory_hook):
+            return payload
+        return memory_hook({**payload, "reviewStatus": "pending", "active": False})
+
+    wrapped_mem_hook = _pending_memory_hook if callable(memory_hook) else None
 
     # Select participating worker sockets (exclude planner/jev/voice/hr unless explicitly requested)
     if selected_socket_ids:
@@ -404,7 +427,20 @@ def run_company_mission(
         '{"planSummary": "1-sentence plan", "tasks": [{"socketId": "<id>", "subtask": "<clear actionable brief>"}]}\n'
         "Assign 1 to 3 high-value subtasks using only the listed socketIds."
     )
-    plan_res = call_worker(planner_model, planner["mindset"], plan_prompt, vault)
+    plan_res = call_worker(planner_model, f"{planner['mindset']}{mem_block}", plan_prompt, vault)
+    if plan_res.ok:
+        mission_cost += float(plan_res.cost_usd or 0.0)
+        if usage_hook:
+            usage_hook(
+                {
+                    "model": plan_res.model,
+                    "inputTokens": plan_res.input_tokens,
+                    "outputTokens": plan_res.output_tokens,
+                    "cacheReadTokens": plan_res.cache_read_tokens,
+                    "costUsd": plan_res.cost_usd,
+                    "kind": "mission_plan",
+                }
+            )
     if not plan_res.ok:
         return MissionOutcome(
             ok=False,
@@ -427,10 +463,12 @@ def run_company_mission(
 
         # In parallel company mode, keep toolset safe/read-only so background workers never block mid-thread
         safe_tools = set(worker.get("tools") or []) - {"workspace_write", "python_exec"}
+        w_mem = build_memory_context_block(memories or [], subtask)
+        worker_mindset = worker.get("mindset") or f"You are {worker['name']}."
         outcome = execute_order(
             owner_id=owner_id,
             model_label=w_model,
-            base_system_prompt=worker.get("mindset") or f"You are {worker['name']}.",
+            base_system_prompt=f"{worker_mindset}{w_mem}",
             user_order=subtask,
             history=[],
             vault=vault,
@@ -445,6 +483,14 @@ def run_company_mission(
                 else None
             ),
             check_control=(lambda: check_control(sid)) if check_control else None,
+            memories=memories,
+            memory_hook=wrapped_mem_hook,
+            mcp_servers=mcp_servers,
+            usage_hook=usage_hook,
+            budget_context=budget_context,
+            standing_orders=standing_orders,
+            pending_memory_review=True,
+            socket_id=sid,
         )
         if on_status:
             on_status(
@@ -482,14 +528,38 @@ def run_company_mission(
         f"SPECIALIST SOCKET OUTPUTS:\n{worker_sections}\n\n"
         "Synthesize these specialist findings into one cohesive, executive-ready final answer."
     )
-    synth_res = call_worker(planner_model, planner["mindset"], synth_prompt, vault)
+    synth_model = planner_model
+    if isinstance(budget_context, dict):
+        ok_b, eff_m, _note = evaluate_budget_guard(
+            requested_model=synth_model,
+            today_usd=float(budget_context.get("todayUsd") or 0.0) + mission_cost,
+            month_usd=float(budget_context.get("monthUsd") or 0.0) + mission_cost,
+            run_usd=mission_cost,
+            settings=budget_context.get("settings") or budget_context,
+            vault=vault,
+        )
+        if ok_b:
+            synth_model = eff_m
+    synth_res = call_worker(synth_model, f"{planner['mindset']}{mem_block}", synth_prompt, vault)
+    if synth_res.ok and usage_hook:
+        usage_hook(
+            {
+                "model": synth_res.model,
+                "inputTokens": synth_res.input_tokens,
+                "outputTokens": synth_res.output_tokens,
+                "cacheReadTokens": synth_res.cache_read_tokens,
+                "costUsd": synth_res.cost_usd,
+                "kind": "mission_synthesis",
+            }
+        )
     final_text = synth_res.content if synth_res.ok else worker_sections
 
-    # Optional Jev Supreme Judge consolidation audit
+    # Optional Jev Supreme Judge consolidation audit with zero-tolerance BREACH lockdown
     audits: list[dict[str, Any]] = []
     use_jev = auto_jev and bool(jev_socket.get("enabled", True))
     if use_jev:
         max_attempts = 1 + max(1, min(int(max_revisions), 3))
+        combined_trace = [step for r in results for step in r.trace]
         for attempt in range(1, max_attempts + 1):
             if on_status:
                 on_status(
@@ -499,7 +569,14 @@ def run_company_mission(
                     f"Jev reviewing consolidated mission output (pass {attempt}/{max_attempts})...",
                     f"Custom: {JEV_PROVIDER_NAME}",
                 )
-            verdict = run_jev_audit(mission, final_text, vault, attempt=attempt)
+            verdict = run_jev_audit(
+                mission,
+                final_text,
+                vault,
+                attempt=attempt,
+                standing_orders=standing_orders,
+                tool_trace=combined_trace,
+            )
             if not verdict.ok:
                 audits.append(
                     {
@@ -522,18 +599,36 @@ def run_company_mission(
                     "rubric": verdict.rubric,
                     "report": verdict.report,
                     "ok": True,
+                    **({"breachReasons": verdict.breach_reasons} if verdict.breach_reasons else {}),
                 }
             )
+            if verdict.verdict == "BREACH":
+                final_text = (
+                    "**JEV-01 COMPLIANCE LOCKDOWN (`VERDICT: BREACH`)**\n\n"
+                    + "\n".join(f"- {r}" for r in (verdict.breach_reasons or ["Mission output violated compliance rules."]))
+                )
+                break
             if verdict.verdict != "FAIL" or attempt >= max_attempts:
                 break
             rev = call_worker(
-                planner_model,
-                planner["mindset"],
+                synth_model,
+                f"{planner['mindset']}{mem_block}",
                 f"MISSION:\n{mission}\n\nPREVIOUS CONSOLIDATED OUTPUT:\n{final_text}\n\nJEV FEEDBACK:\n{verdict.report}\n\nRevise completely to fix every issue.",
                 vault,
             )
             if not rev.ok:
                 break
+            if usage_hook:
+                usage_hook(
+                    {
+                        "model": rev.model,
+                        "inputTokens": rev.input_tokens,
+                        "outputTokens": rev.output_tokens,
+                        "cacheReadTokens": rev.cache_read_tokens,
+                        "costUsd": rev.cost_usd,
+                        "kind": "mission_revision",
+                    }
+                )
             final_text = rev.content
 
     if on_status:
@@ -542,7 +637,7 @@ def run_company_mission(
             last_a = audits[-1]
             on_status(
                 "jev",
-                "completed",
+                "completed" if last_a.get("verdict") != "BREACH" else "revising",
                 100,
                 f"Mission verdict: {last_a.get('verdict')} ({last_a.get('score', '—')}/10).",
                 f"Custom: {JEV_PROVIDER_NAME}",
