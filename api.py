@@ -16,6 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from hq.agent import PendingApproval, execute_order, resume_pending_approval
+from hq.agent_os import compile_role_operating_manual, get_os_summary, list_role_skills
 from hq.auth import AuthUser, verify_single_user_token
 from hq.company import run_company_mission
 from hq.config import (
@@ -29,10 +30,25 @@ from hq.config import (
     validate_http_url,
 )
 from hq.crypto import VaultCryptoError
+from hq.hr_agent import (
+    compute_employee_health_scorecards,
+    distill_meeting_debrief,
+    draft_upgrade_proposal_bullets,
+    research_and_draft_skill,
+)
 from hq.jev import run_jev_audit
-from hq.llm import is_model_configured, select_auto_route_model, test_provider_connection
-from hq.org_map import build_company_map_snapshot, emit_rehearsal_traffic, record_highway_packet
+from hq.llm import call_worker, is_model_configured, select_auto_route_model, test_provider_connection
+from hq.org_map import (
+    append_meeting_turn,
+    build_company_map_snapshot,
+    close_meeting,
+    emit_rehearsal_traffic,
+    get_meeting_state,
+    record_highway_packet,
+    summon_to_meeting,
+)
 from hq.storage import HQStore
+from hq.supervisor import execute_supervised_order, resume_supervised_order
 
 WEB_DIST = APP_ROOT / "web" / "dist"
 STATIC_DIR = APP_ROOT / "static"
@@ -259,9 +275,37 @@ class ChatExecuteBody(BaseModel):
     allowedTools: list[str] = Field(default_factory=list)
     maxSteps: int = Field(default=6, ge=1, le=10)
     requireApproval: bool = True
+    requirePrelaunchApproval: bool = True
+    voiceMode: bool = False
     autoJev: bool = True
     autoRevise: bool = True
     maxRevisions: int = Field(default=2, ge=1, le=3)
+
+
+class MeetingSummonBody(BaseModel):
+    targetAgentId: str = Field(default="ceo", min_length=1, max_length=48)
+    includeHr: bool = True
+    includeCeo: bool = False
+    reason: str = Field(default="", max_length=240)
+
+
+class MeetingSpeakBody(BaseModel):
+    prompt: str = Field(..., min_length=1, max_length=6000)
+    includeHr: bool = True
+
+
+class MeetingCloseBody(BaseModel):
+    saveProposal: bool = True
+
+
+class HrResearchSkillBody(BaseModel):
+    topic: str = Field(..., min_length=3, max_length=180)
+    roleHint: str = Field(default="specialist", max_length=48)
+    allowedTools: list[str] = Field(default_factory=list)
+
+
+class HrProposalDecideBody(BaseModel):
+    approved: bool
 
 
 class ApprovalActionBody(BaseModel):
@@ -402,7 +446,7 @@ async def control_live_agent(
     with _LIVE_LOCK:
         roster = _ensure_owner_agents(user.uid)
         cached_sockets = (_OWNER_ORG_CACHE.get(user.uid) or {}).get("sockets") or []
-        known_ids = {"orchestrator", "worker", "jev", "planner", "coder", "researcher", "strategist", "voice", "ops_cron", "ops_mcp"} | {
+        known_ids = {"orchestrator", "worker", "jev", "hr", "planner", "coder", "researcher", "strategist", "voice", "ops_cron", "ops_mcp"} | {
             str(s.get("id")) for s in cached_sockets if isinstance(s, dict)
         }
         target = roster.get(resolved_id)
@@ -478,6 +522,7 @@ async def bootstrap(user: AuthUser = Depends(get_current_user)) -> dict[str, Any
         mcp_servers = store.list_mcp_servers(include_secrets=False)
         goals = store.list_goals(limit=30)
         skill_drafts = store.list_skill_drafts(limit=30)
+        upgrade_proposals = store.list_upgrade_proposals(limit=30)
         budget = store.get_usage_summary()
         _update_org_cache(user.uid, sockets=sockets, automations=automations, mcp_servers=mcp_servers)
         return {
@@ -498,6 +543,9 @@ async def bootstrap(user: AuthUser = Depends(get_current_user)) -> dict[str, Any
             "mcpServers": mcp_servers,
             "goals": goals,
             "skillDrafts": skill_drafts,
+            "upgradeProposals": upgrade_proposals,
+            "agentOs": get_os_summary(),
+            "meetingRoom": get_meeting_state(user.uid),
             "budget": budget,
             "liveAgents": _build_live_summary(user.uid),
             "latestMission": _LATEST_MISSIONS.get(user.uid),
@@ -657,6 +705,10 @@ async def launch_mission(body: MissionLaunchBody, user: AuthUser = Depends(get_c
                 summary="Ready for next mission.",
             )
 
+        owner_memories = store.list_memories(limit=120)
+        owner_mcp_servers = store.list_mcp_servers(include_secrets=True)
+        budget_snap = store.get_usage_summary()
+
         try:
             outcome = run_company_mission(
                 owner_id=user.uid,
@@ -668,6 +720,11 @@ async def launch_mission(body: MissionLaunchBody, user: AuthUser = Depends(get_c
                 max_revisions=body.maxRevisions,
                 on_status=_on_socket_status,
                 check_control=lambda sid: _pop_control(user.uid, sid),
+                memories=owner_memories,
+                memory_hook=store.save_memory,
+                mcp_servers=owner_mcp_servers,
+                usage_hook=store.record_usage,
+                budget_context=budget_snap,
             )
         except Exception as exc:
             _reset_failed_mission_agents(str(exc) or "Mission execution error.")
@@ -689,9 +746,9 @@ async def launch_mission(body: MissionLaunchBody, user: AuthUser = Depends(get_c
             record_highway_packet(
                 user.uid,
                 from_node="jev",
-                to_node="ceo" if verdict == "PASS" else "coder",
+                to_node="ceo" if verdict == "PASS" else "planner",
                 lane="green" if verdict == "PASS" else "red",
-                kind="jev_pass" if verdict == "PASS" else "jev_fail",
+                kind="jev_pass" if verdict == "PASS" else ("jev_breach" if verdict == "BREACH" else "jev_fail"),
                 label=f"Jev {verdict or 'AUDIT'} ({ja.get('score', '—')}/10)",
             )
         record_highway_packet(
@@ -770,6 +827,7 @@ async def launch_mission(body: MissionLaunchBody, user: AuthUser = Depends(get_c
             "auditsAdded": saved_audits,
             "cloneStats": store.get_clone_readiness(),
             "liveAgents": _build_live_summary(user.uid),
+            "budget": store.get_usage_summary(),
         }
 
     return await asyncio.to_thread(_run)
@@ -810,7 +868,7 @@ def _save_outcome_turn(
         score_txt = f" ({score:g}/10)" if isinstance(score, (int, float)) else ""
         meta_parts.append(f"Jev: {last_a.get('verdict', 'UNKNOWN')}{score_txt}")
 
-    assistant_msg = {
+    assistant_msg: dict[str, Any] = {
         "role": "assistant",
         "content": outcome.content,
         "meta": " · ".join(meta_parts),
@@ -819,6 +877,15 @@ def _save_outcome_turn(
         "trace": outcome.trace,
         "jev_audits": outcome.jev_audits,
     }
+    if getattr(outcome, "delegation", None):
+        assistant_msg["delegation"] = outcome.delegation
+    if getattr(outcome, "stopped_reason", ""):
+        assistant_msg["stoppedReason"] = outcome.stopped_reason
+    if getattr(outcome, "compliance_breach", False):
+        assistant_msg["complianceBreach"] = True
+    if getattr(outcome, "budget_notes", None):
+        assistant_msg["budgetNotes"] = list(outcome.budget_notes)
+
     messages = list(session.get("messages") or [])
     messages.append(assistant_msg)
 
@@ -870,16 +937,29 @@ async def chat_execute(body: ChatExecuteBody, user: AuthUser = Depends(get_curre
         if session is None:
             raise HTTPException(status_code=404, detail="Chat session not found.")
 
-        skills = {s["id"]: s for s in store.list_skills()}
-        sockets_by_id = {s["id"]: s for s in store.load_sockets()}
+        skills_list = store.list_skills()
+        skills = {s["id"]: s for s in skills_list}
+        sockets_list = store.load_sockets()
+        sockets_by_id = {s["id"]: s for s in sockets_list}
         active_socket = sockets_by_id.get(body.socketId) if body.socketId else None
+
+        voice_note = (
+            "\n\n[VOICE MODE: Reply naturally in 2 to 4 crisp spoken English sentences with zero markdown tables, raw URLs, or code fences.]"
+            if body.voiceMode
+            else ""
+        )
 
         if active_socket and active_socket.get("mindset"):
             base_system_prompt = str(active_socket["mindset"])
             if body.skillId in skills:
                 base_system_prompt += "\n\n" + skills[body.skillId]["prompt"]
+            if active_socket["id"] in ("hr", "jev"):
+                role_manual = compile_role_operating_manual(active_socket["id"], max_chars=2800)
+                if role_manual:
+                    base_system_prompt += "\n\n" + role_manual
         else:
             base_system_prompt = skills[body.skillId]["prompt"] if body.skillId in skills else DEFAULT_SYSTEM_PROMPT
+        base_system_prompt += voice_note
 
         effective_worker_choice = (
             str(active_socket["model"])
@@ -991,14 +1071,15 @@ async def chat_execute(body: ChatExecuteBody, user: AuthUser = Depends(get_curre
             summary=f"Coordinating order via {chosen_model}: {body.prompt.strip()[:90]}",
             model=chosen_model,
         )
-        _set_agent_state(
-            user.uid,
-            target_agent_key,
-            phase="thinking",
-            progress=20,
-            summary=f"Analyzing task: {body.prompt.strip()[:90]}",
-            model=chosen_model,
-        )
+        if active_socket is not None:
+            _set_agent_state(
+                user.uid,
+                target_agent_key,
+                phase="thinking",
+                progress=20,
+                summary=f"Analyzing task: {body.prompt.strip()[:90]}",
+                model=chosen_model,
+            )
 
         def _on_status(agent_key: str, phase: str, progress: int, summary: str) -> None:
             target_id = target_agent_key if agent_key in ("tools", "worker") else agent_key
@@ -1011,74 +1092,121 @@ async def chat_execute(body: ChatExecuteBody, user: AuthUser = Depends(get_curre
                 model=JEV_PROVIDER_NAME if target_id == "jev" else chosen_model,
             )
 
-        record_highway_packet(
-            user.uid,
-            from_node="ceo",
-            to_node=target_agent_key,
-            lane="green",
-            kind="delegate",
-            label=f"Assigned to {target_agent_key} ({chosen_model})",
-            detail=body.prompt.strip()[:160],
-        )
+        def _on_packet(fn: str, tn: str, lane: str, kind: str, label: str, detail: str = "") -> None:
+            record_highway_packet(user.uid, from_node=fn, to_node=tn, lane=lane, kind=kind, label=label, detail=detail)
 
         owner_memories = store.list_memories(limit=120)
         owner_mcp_servers = store.list_mcp_servers(include_secrets=True)
-        memory_context = build_memory_context_block(owner_memories, body.prompt)
+        session_scope = f"session:{session['id'][:32]}"
+        standing_orders = [
+            str(m.get("content") or "").strip()
+            for m in owner_memories
+            if isinstance(m, dict) and m.get("kind") == "standing_order" and m.get("active", True) and str(m.get("reviewStatus") or "approved") != "pending"
+        ]
+        memory_context = build_memory_context_block(owner_memories, body.prompt, scope=session_scope)
+
+        # CEO Botfather (Auto-Delegate) when no specific room socket is pinned & agentMode is active
+        use_ceo_supervisor = (active_socket is None) and bool(body.agentMode) and not body.skillId and not body.voiceMode
 
         try:
-            outcome = execute_order(
-                owner_id=user.uid,
-                model_label=chosen_model,
-                base_system_prompt=base_system_prompt + memory_context + live_context,
-                user_order=body.prompt,
-                history=messages[:-1],
-                vault=vault,
-                allowed_tools=effective_tools if body.agentMode else set(),
-                max_steps=effective_steps,
-                require_approval=effective_approval,
-                auto_jev=body.autoJev,
-                auto_revise=body.autoRevise,
-                max_revisions=body.maxRevisions,
-                on_status=_on_status,
-                check_control=lambda: _pop_control(user.uid, target_agent_key),
-                memories=owner_memories,
-                memory_hook=store.save_memory,
-                mcp_servers=owner_mcp_servers,
-                usage_hook=store.record_usage,
-            )
+            if use_ceo_supervisor:
+                outcome = execute_supervised_order(
+                    owner_id=user.uid,
+                    user_order=body.prompt,
+                    history=messages[:-1],
+                    sockets=sockets_list,
+                    vault=vault,
+                    memories=owner_memories,
+                    memory_hook=store.save_memory,
+                    mcp_servers=owner_mcp_servers,
+                    existing_skills=skills_list,
+                    require_approval=effective_approval,
+                    require_prelaunch_approval=body.requirePrelaunchApproval,
+                    auto_jev=body.autoJev,
+                    auto_revise=body.autoRevise,
+                    max_revisions=body.maxRevisions,
+                    on_status=_on_status,
+                    on_packet=_on_packet,
+                    check_control=lambda: _pop_control(user.uid, "orchestrator"),
+                    usage_hook=store.record_usage,
+                    budget_context=budget_snap,
+                    memory_scope=session_scope,
+                )
+            else:
+                record_highway_packet(
+                    user.uid,
+                    from_node="ceo",
+                    to_node=target_agent_key,
+                    lane="green",
+                    kind="delegate",
+                    label=f"Assigned to {target_agent_key} ({chosen_model})",
+                    detail=body.prompt.strip()[:160],
+                )
+                outcome = execute_order(
+                    owner_id=user.uid,
+                    model_label=chosen_model,
+                    base_system_prompt=base_system_prompt + memory_context + live_context,
+                    user_order=body.prompt,
+                    history=messages[:-1],
+                    vault=vault,
+                    allowed_tools=effective_tools if body.agentMode else set(),
+                    max_steps=effective_steps,
+                    require_approval=effective_approval,
+                    auto_jev=body.autoJev,
+                    auto_revise=body.autoRevise,
+                    max_revisions=body.maxRevisions,
+                    on_status=_on_status,
+                    check_control=lambda: _pop_control(user.uid, target_agent_key),
+                    memories=owner_memories,
+                    memory_hook=store.save_memory,
+                    mcp_servers=owner_mcp_servers,
+                    usage_hook=store.record_usage,
+                    budget_context=budget_snap,
+                    memory_scope=session_scope,
+                    standing_orders=standing_orders,
+                    socket_id=target_agent_key,
+                )
         except Exception:
             _set_agent_state(user.uid, "orchestrator", phase="ready", progress=100, summary="Ready for next order.")
             _set_agent_state(user.uid, target_agent_key, phase="idle", progress=0, summary="Stopped after execution error.")
             raise
 
         if outcome.pending_approval is not None:
-            outcome.pending_approval.socket_id = target_agent_key
-            approval_id = store.save_pending_approval(asdict(outcome.pending_approval))
+            pa = outcome.pending_approval
+            if not use_ceo_supervisor or not pa.socket_id:
+                pa.socket_id = target_agent_key
+            if not pa.callsign:
+                sock_meta = sockets_by_id.get(pa.socket_id)
+                pa.callsign = str((sock_meta or {}).get("callsign") or pa.socket_id)
+            approval_id = store.save_pending_approval(asdict(pa))
             record_highway_packet(
                 user.uid,
-                from_node=target_agent_key,
+                from_node=pa.socket_id,
                 to_node="ceo",
-                lane="red",
+                lane="red" if pa.tool != "ceo_dispatch_plan" else "green",
                 kind="approval",
-                label=f"Awaiting approval: {outcome.pending_approval.tool}",
+                label=f"Awaiting approval: {pa.tool}",
             )
             _set_agent_state(
                 user.uid,
                 "orchestrator",
                 phase="awaiting_approval",
                 progress=70,
-                summary=f"Paused for your approval on `{outcome.pending_approval.tool}`.",
-                model=chosen_model,
+                summary=f"Paused for Founder approval on `{pa.tool}`.",
+                model=pa.model_label or chosen_model,
             )
             return {
                 "status": "approval_required",
                 "session": session,
                 "pendingApproval": {
                     "approvalId": approval_id,
-                    "tool": outcome.pending_approval.tool,
-                    "args": outcome.pending_approval.args,
-                    "step": outcome.pending_approval.step,
-                    "model": outcome.pending_approval.model_label,
+                    "tool": pa.tool,
+                    "args": pa.args,
+                    "step": pa.step,
+                    "model": pa.model_label,
+                    "socketId": pa.socket_id,
+                    "callsign": pa.callsign,
+                    "prelaunchBrief": pa.prelaunch_brief,
                 },
                 "liveAgents": _build_live_summary(user.uid),
             }
@@ -1111,14 +1239,15 @@ async def chat_execute(body: ChatExecuteBody, user: AuthUser = Depends(get_curre
             summary=f"Completed order via {outcome.model}. Ready for your next prompt.",
             model=outcome.model,
         )
-        _set_agent_state(
-            user.uid,
-            target_agent_key,
-            phase="completed",
-            progress=100,
-            summary=f"Finished with {len(outcome.trace)} tool step(s).",
-            model=outcome.model,
-        )
+        if active_socket is not None:
+            _set_agent_state(
+                user.uid,
+                target_agent_key,
+                phase="completed",
+                progress=100,
+                summary=f"Finished with {len(outcome.trace)} tool step(s).",
+                model=outcome.model,
+            )
         if outcome.jev_audits:
             record_highway_packet(
                 user.uid,
@@ -1130,7 +1259,16 @@ async def chat_execute(body: ChatExecuteBody, user: AuthUser = Depends(get_curre
             )
             for ja in outcome.jev_audits:
                 verdict = str(ja.get("verdict", "UNKNOWN")).upper()
-                if verdict == "FAIL":
+                if verdict == "BREACH":
+                    record_highway_packet(
+                        user.uid,
+                        from_node="jev",
+                        to_node="ceo",
+                        lane="red",
+                        kind="jev_breach",
+                        label="VERDICT: BREACH LOCKDOWN",
+                    )
+                elif verdict == "FAIL":
                     record_highway_packet(
                         user.uid,
                         from_node="jev",
@@ -1152,7 +1290,7 @@ async def chat_execute(body: ChatExecuteBody, user: AuthUser = Depends(get_curre
             _set_agent_state(
                 user.uid,
                 "jev",
-                phase="completed",
+                phase="revising" if last_a.get("verdict") == "BREACH" else "completed",
                 progress=100,
                 summary=f"Last verdict: {last_a.get('verdict', 'UNKNOWN')} ({last_a.get('score', '—')}/10).",
                 model=JEV_PROVIDER_NAME,
@@ -1162,9 +1300,9 @@ async def chat_execute(body: ChatExecuteBody, user: AuthUser = Depends(get_curre
             user.uid,
             from_node="ceo",
             to_node="founder",
-            lane="green",
-            kind="report",
-            label=f"Delivered outcome ({len(outcome.trace)} step(s))",
+            lane="red" if outcome.compliance_breach else "green",
+            kind="alert" if outcome.compliance_breach else "report",
+            label="Compliance lockdown reported" if outcome.compliance_breach else f"Delivered outcome ({len(outcome.trace)} step(s))",
         )
 
         res = _save_outcome_turn(
@@ -1199,6 +1337,8 @@ async def chat_approve(body: ApprovalActionBody, user: AuthUser = Depends(get_cu
             raise HTTPException(status_code=404, detail="Chat session not found.")
 
         skills = {s["id"]: s for s in store.list_skills()}
+        sockets_list = store.load_sockets()
+        sockets_by_id = {s["id"]: s for s in sockets_list}
         base_system_prompt = skills[body.skillId]["prompt"] if body.skillId in skills else DEFAULT_SYSTEM_PROMPT
 
         from dataclasses import fields as _dc_fields
@@ -1213,16 +1353,17 @@ async def chat_approve(body: ApprovalActionBody, user: AuthUser = Depends(get_cu
             to_node="ceo",
             lane="green" if body.approved else "red",
             kind="approval_decision",
-            label=f"{'Approved' if body.approved else 'Rejected'} tool `{pending.tool}`",
+            label=f"{'Approved' if body.approved else 'Rejected'} `{pending.tool}`",
         )
-        record_highway_packet(
-            user.uid,
-            from_node="ceo",
-            to_node=target_agent_key,
-            lane="green" if body.approved else "red",
-            kind="resume" if body.approved else "rejected",
-            label=f"Resuming {target_agent_key} ({pending.tool})",
-        )
+        if target_agent_key != "ceo":
+            record_highway_packet(
+                user.uid,
+                from_node="ceo",
+                to_node=target_agent_key,
+                lane="green" if body.approved else "red",
+                kind="resume" if body.approved else "rejected",
+                label=f"Resuming {target_agent_key} ({pending.tool})",
+            )
 
         def _on_status(agent_key: str, phase: str, progress: int, summary: str) -> None:
             target_id = target_agent_key if agent_key in ("tools", "worker") else agent_key
@@ -1235,56 +1376,96 @@ async def chat_approve(body: ApprovalActionBody, user: AuthUser = Depends(get_cu
                 model=JEV_PROVIDER_NAME if target_id == "jev" else pending.model_label,
             )
 
+        def _on_packet(fn: str, tn: str, lane: str, kind: str, label: str, detail: str = "") -> None:
+            record_highway_packet(user.uid, from_node=fn, to_node=tn, lane=lane, kind=kind, label=label, detail=detail)
+
         owner_memories = store.list_memories(limit=120)
         owner_mcp_servers = store.list_mcp_servers(include_secrets=True)
+        budget_snap = store.get_usage_summary()
+        standing_orders = [
+            str(m.get("content") or "").strip()
+            for m in owner_memories
+            if isinstance(m, dict) and m.get("kind") == "standing_order" and m.get("active", True) and str(m.get("reviewStatus") or "approved") != "pending"
+        ]
+
+        use_supervisor_resume = (pending.tool == "ceo_dispatch_plan") or bool(pending.supervisor_state)
 
         try:
-            outcome = resume_pending_approval(
-                owner_id=user.uid,
-                pending=pending,
-                approved=body.approved,
-                vault=vault,
-                base_system_prompt=base_system_prompt,
-                require_approval=body.requireApproval,
-                on_status=_on_status,
-                check_control=lambda: _pop_control(user.uid, target_agent_key),
-                memories=owner_memories,
-                memory_hook=store.save_memory,
-                mcp_servers=owner_mcp_servers,
-            )
+            if use_supervisor_resume:
+                outcome = resume_supervised_order(
+                    owner_id=user.uid,
+                    pending=pending,
+                    approved=body.approved,
+                    sockets=sockets_list,
+                    vault=vault,
+                    memories=owner_memories,
+                    memory_hook=store.save_memory,
+                    mcp_servers=owner_mcp_servers,
+                    require_approval=body.requireApproval,
+                    on_status=_on_status,
+                    on_packet=_on_packet,
+                    check_control=lambda: _pop_control(user.uid, target_agent_key),
+                    usage_hook=store.record_usage,
+                    budget_context=budget_snap,
+                )
+            else:
+                outcome = resume_pending_approval(
+                    owner_id=user.uid,
+                    pending=pending,
+                    approved=body.approved,
+                    vault=vault,
+                    base_system_prompt=base_system_prompt,
+                    require_approval=body.requireApproval,
+                    on_status=_on_status,
+                    check_control=lambda: _pop_control(user.uid, target_agent_key),
+                    memories=owner_memories,
+                    memory_hook=store.save_memory,
+                    mcp_servers=owner_mcp_servers,
+                    usage_hook=store.record_usage,
+                    budget_context=budget_snap,
+                    standing_orders=standing_orders,
+                )
         except Exception:
             _set_agent_state(user.uid, "orchestrator", phase="ready", progress=100, summary="Ready for next order.")
-            _set_agent_state(user.uid, target_agent_key, phase="idle", progress=0, summary="Stopped after approval error.")
+            if target_agent_key != "ceo":
+                _set_agent_state(user.uid, target_agent_key, phase="idle", progress=0, summary="Stopped after approval error.")
             raise
 
         if outcome.pending_approval is not None:
-            outcome.pending_approval.socket_id = target_agent_key
-            next_id = store.save_pending_approval(asdict(outcome.pending_approval))
+            pa = outcome.pending_approval
+            if not use_supervisor_resume or not pa.socket_id:
+                pa.socket_id = target_agent_key
+            if not pa.callsign:
+                pa.callsign = str((sockets_by_id.get(pa.socket_id) or {}).get("callsign") or pa.socket_id)
+            next_id = store.save_pending_approval(asdict(pa))
             record_highway_packet(
                 user.uid,
-                from_node=target_agent_key,
+                from_node=pa.socket_id,
                 to_node="ceo",
                 lane="red",
                 kind="approval",
-                label=f"Awaiting approval: {outcome.pending_approval.tool}",
+                label=f"Awaiting approval: {pa.tool}",
             )
             _set_agent_state(
                 user.uid,
                 "orchestrator",
                 phase="awaiting_approval",
                 progress=70,
-                summary=f"Paused for your approval on `{outcome.pending_approval.tool}`.",
-                model=outcome.pending_approval.model_label,
+                summary=f"Paused for your approval on `{pa.tool}`.",
+                model=pa.model_label,
             )
             return {
                 "status": "approval_required",
                 "session": session,
                 "pendingApproval": {
                     "approvalId": next_id,
-                    "tool": outcome.pending_approval.tool,
-                    "args": outcome.pending_approval.args,
-                    "step": outcome.pending_approval.step,
-                    "model": outcome.pending_approval.model_label,
+                    "tool": pa.tool,
+                    "args": pa.args,
+                    "step": pa.step,
+                    "model": pa.model_label,
+                    "socketId": pa.socket_id,
+                    "callsign": pa.callsign,
+                    "prelaunchBrief": pa.prelaunch_brief,
                 },
                 "liveAgents": _build_live_summary(user.uid),
             }
@@ -1299,14 +1480,15 @@ async def chat_approve(body: ApprovalActionBody, user: AuthUser = Depends(get_cu
                 label=(outcome.error or "Worker execution failed.")[:110],
             )
             _set_agent_state(user.uid, "orchestrator", phase="ready", progress=100, summary="Ready for next order.")
-            _set_agent_state(
-                user.uid,
-                target_agent_key,
-                phase="idle",
-                progress=0,
-                summary=f"Last run failed: {(outcome.error or '')[:90]}",
-                model=outcome.model or pending.model_label,
-            )
+            if target_agent_key != "ceo":
+                _set_agent_state(
+                    user.uid,
+                    target_agent_key,
+                    phase="idle",
+                    progress=0,
+                    summary=f"Last run failed: {(outcome.error or '')[:90]}",
+                    model=outcome.model or pending.model_label,
+                )
             raise HTTPException(status_code=400, detail=outcome.error or "Worker execution failed.")
 
         for ja in outcome.jev_audits:
@@ -1319,14 +1501,14 @@ async def chat_approve(body: ApprovalActionBody, user: AuthUser = Depends(get_cu
                 kind="handoff",
                 label="Submitted output to Jev audit",
             )
-            if verdict == "FAIL":
+            if verdict in ("FAIL", "BREACH"):
                 record_highway_packet(
                     user.uid,
                     from_node="jev",
-                    to_node=target_agent_key,
+                    to_node="ceo" if verdict == "BREACH" else target_agent_key,
                     lane="red",
-                    kind="jev_fail",
-                    label=f"Jev FAIL ({ja.get('score', '—')}/10) — revise",
+                    kind="jev_breach" if verdict == "BREACH" else "jev_fail",
+                    label=f"Jev {verdict} ({ja.get('score', '—')}/10)",
                 )
             else:
                 record_highway_packet(
@@ -1338,21 +1520,22 @@ async def chat_approve(body: ApprovalActionBody, user: AuthUser = Depends(get_cu
                     label=f"Jev PASS ({ja.get('score', '—')}/10)",
                 )
 
-        record_highway_packet(
-            user.uid,
-            from_node=target_agent_key,
-            to_node="ceo",
-            lane="green",
-            kind="deliver",
-            label=f"Completed resumed order ({len(outcome.trace)} tool step(s))",
-        )
+        if target_agent_key != "ceo":
+            record_highway_packet(
+                user.uid,
+                from_node=target_agent_key,
+                to_node="ceo",
+                lane="green",
+                kind="deliver",
+                label=f"Completed resumed order ({len(outcome.trace)} tool step(s))",
+            )
         record_highway_packet(
             user.uid,
             from_node="ceo",
             to_node="founder",
-            lane="green",
-            kind="report",
-            label="Approved order delivered to Founder",
+            lane="red" if outcome.compliance_breach else "green",
+            kind="alert" if outcome.compliance_breach else "report",
+            label="Compliance lockdown reported" if outcome.compliance_breach else "Approved order delivered to Founder",
         )
 
         _set_agent_state(
@@ -1363,14 +1546,15 @@ async def chat_approve(body: ApprovalActionBody, user: AuthUser = Depends(get_cu
             summary=f"Completed resumed order via {outcome.model}.",
             model=outcome.model,
         )
-        _set_agent_state(
-            user.uid,
-            target_agent_key,
-            phase="completed",
-            progress=100,
-            summary=f"Finished with {len(outcome.trace)} tool step(s).",
-            model=outcome.model,
-        )
+        if target_agent_key != "ceo":
+            _set_agent_state(
+                user.uid,
+                target_agent_key,
+                phase="completed",
+                progress=100,
+                summary=f"Finished with {len(outcome.trace)} tool step(s).",
+                model=outcome.model,
+            )
 
         res = _save_outcome_turn(
             store=store,
@@ -1381,6 +1565,7 @@ async def chat_approve(body: ApprovalActionBody, user: AuthUser = Depends(get_cu
             skill_id=body.skillId,
         )
         res["liveAgents"] = _build_live_summary(user.uid)
+        res["budget"] = store.get_usage_summary()
         return res
 
     return await asyncio.to_thread(_run)
@@ -1630,6 +1815,8 @@ class MemoryUpsertBody(BaseModel):
     tags: list[str] = Field(default_factory=list)
     importance: int = Field(default=3, ge=1, le=5)
     active: bool = True
+    scope: str = "global"
+    reviewStatus: str = "approved"
 
 
 @app.get("/api/memories")
@@ -2037,6 +2224,7 @@ async def create_goal_api(body: GoalCreateBody, user: AuthUser = Depends(get_cur
         store = _get_store(user)
         vault = store.load_vault()
         sockets = store.load_sockets()
+        _update_org_cache(user.uid, sockets=sockets)
         memories = store.list_memories(limit=120)
         ok, steps, planner_model, err = plan_goal_steps(
             objective=body.objective,
@@ -2057,18 +2245,42 @@ async def create_goal_api(body: GoalCreateBody, user: AuthUser = Depends(get_cur
         )
         if body.runImmediately:
             mcp_servers = store.list_mcp_servers(include_secrets=True)
-            goal = execute_goal_with_checkpoints(
-                owner_id=user.uid,
-                goal=goal,
-                sockets=sockets,
-                memories=memories,
-                mcp_servers=mcp_servers,
-                vault=vault,
-                auto_jev=body.autoJev,
-                on_checkpoint=lambda g: store.save_goal(g, goal_id=g["id"]),
-                memory_hook=store.save_memory,
-            )
-        return {"goal": goal, "goals": store.list_goals()}
+            budget_snap = store.get_usage_summary()
+            touched: set[str] = set()
+
+            def _on_goal_status(sid: str, phase: str, progress: int, summary: str, model_name: str) -> None:
+                touched.add(sid)
+                _set_agent_state(user.uid, sid, phase=phase, progress=progress, summary=summary, model=model_name)
+
+            def _on_goal_packet(fn: str, tn: str, lane: str, kind: str, label: str, detail: str = "") -> None:
+                record_highway_packet(user.uid, from_node=fn, to_node=tn, lane=lane, kind=kind, label=label, detail=detail)
+
+            try:
+                goal = execute_goal_with_checkpoints(
+                    owner_id=user.uid,
+                    goal=goal,
+                    sockets=sockets,
+                    memories=memories,
+                    mcp_servers=mcp_servers,
+                    vault=vault,
+                    auto_jev=body.autoJev,
+                    on_checkpoint=lambda g: store.save_goal(g, goal_id=g["id"]),
+                    memory_hook=store.save_memory,
+                    on_status=_on_goal_status,
+                    on_packet=_on_goal_packet,
+                    usage_hook=store.record_usage,
+                    budget_context=budget_snap,
+                )
+            finally:
+                for sid in touched:
+                    _set_agent_state(user.uid, sid, phase="ready", progress=100, summary="Goal step cycle finished.")
+                _set_agent_state(user.uid, "orchestrator", phase="ready", progress=100, summary="Ready for next directive.")
+        return {
+            "goal": goal,
+            "goals": store.list_goals(),
+            "liveAgents": _build_live_summary(user.uid),
+            "budget": store.get_usage_summary(),
+        }
 
     return await asyncio.to_thread(_create)
 
@@ -2082,18 +2294,44 @@ async def execute_or_resume_goal_api(goal_id: str, user: AuthUser = Depends(get_
         goal = store.get_goal(goal_id)
         if not goal:
             raise HTTPException(status_code=404, detail="Goal not found.")
-        updated = execute_goal_with_checkpoints(
-            owner_id=user.uid,
-            goal=goal,
-            sockets=store.load_sockets(),
-            memories=store.list_memories(limit=120),
-            mcp_servers=store.list_mcp_servers(include_secrets=True),
-            vault=store.load_vault(),
-            auto_jev=True,
-            on_checkpoint=lambda g: store.save_goal(g, goal_id=g["id"]),
-            memory_hook=store.save_memory,
-        )
-        return {"goal": updated, "goals": store.list_goals()}
+        sockets = store.load_sockets()
+        _update_org_cache(user.uid, sockets=sockets)
+        budget_snap = store.get_usage_summary()
+        touched: set[str] = set()
+
+        def _on_goal_status(sid: str, phase: str, progress: int, summary: str, model_name: str) -> None:
+            touched.add(sid)
+            _set_agent_state(user.uid, sid, phase=phase, progress=progress, summary=summary, model=model_name)
+
+        def _on_goal_packet(fn: str, tn: str, lane: str, kind: str, label: str, detail: str = "") -> None:
+            record_highway_packet(user.uid, from_node=fn, to_node=tn, lane=lane, kind=kind, label=label, detail=detail)
+
+        try:
+            updated = execute_goal_with_checkpoints(
+                owner_id=user.uid,
+                goal=goal,
+                sockets=sockets,
+                memories=store.list_memories(limit=120),
+                mcp_servers=store.list_mcp_servers(include_secrets=True),
+                vault=store.load_vault(),
+                auto_jev=True,
+                on_checkpoint=lambda g: store.save_goal(g, goal_id=g["id"]),
+                memory_hook=store.save_memory,
+                on_status=_on_goal_status,
+                on_packet=_on_goal_packet,
+                usage_hook=store.record_usage,
+                budget_context=budget_snap,
+            )
+        finally:
+            for sid in touched:
+                _set_agent_state(user.uid, sid, phase="ready", progress=100, summary="Goal step cycle finished.")
+            _set_agent_state(user.uid, "orchestrator", phase="ready", progress=100, summary="Ready for next directive.")
+        return {
+            "goal": updated,
+            "goals": store.list_goals(),
+            "liveAgents": _build_live_summary(user.uid),
+            "budget": store.get_usage_summary(),
+        }
 
     return await asyncio.to_thread(_exec)
 
@@ -2306,6 +2544,7 @@ async def launch_blueprint_factory_api(
                 on_checkpoint=lambda g: store.save_goal(g, goal_id=g["id"]),
                 memory_hook=store.save_memory,
                 usage_hook=store.record_usage,
+                budget_context=budget_snap,
             )
 
         return {
@@ -2362,6 +2601,7 @@ async def import_enhanced_blueprint_api(
                 on_checkpoint=lambda g: store.save_goal(g, goal_id=g["id"]),
                 memory_hook=store.save_memory,
                 usage_hook=store.record_usage,
+                budget_context=store.get_usage_summary(),
             )
 
         return {
@@ -2402,6 +2642,7 @@ async def execute_blueprint_build_api(goal_id: str, user: AuthUser = Depends(get
             on_checkpoint=lambda g: store.save_goal(g, goal_id=g["id"]),
             memory_hook=store.save_memory,
             usage_hook=store.record_usage,
+            budget_context=store.get_usage_summary(),
         )
         lane = "green" if updated.get("status") == "completed" else "red"
         record_highway_packet(
@@ -2416,6 +2657,383 @@ async def execute_blueprint_build_api(goal_id: str, user: AuthUser = Depends(get
             "goal": updated,
             "goals": store.list_goals(),
             "budget": store.get_usage_summary(),
+            "liveAgents": _build_live_summary(user.uid),
+        }
+
+    return await asyncio.to_thread(_run)
+
+
+# ---------- Agent OS, HR-01 Skill Research & Upgrade Proposals ----------
+
+@app.get("/api/agent-os")
+async def get_agent_os_api(user: AuthUser = Depends(get_current_user)) -> dict[str, Any]:
+    def _load():
+        store = _get_store(user)
+        live = _build_live_summary(user.uid)
+        company_map = live.get("companyMap") or {}
+        employees = company_map.get("employees") or []
+        packets = company_map.get("packets") or []
+        audits = store.list_audit_logs(limit=60)
+        usage_summary = store.get_usage_summary()
+        scorecards = compute_employee_health_scorecards(
+            employees,
+            audits=audits,
+            packets=packets,
+            usage_rows=usage_summary.get("recent") or [],
+        )
+        return {
+            "summary": get_os_summary(),
+            "skills": list_role_skills("all"),
+            "healthScorecards": scorecards,
+            "upgradeProposals": store.list_upgrade_proposals(limit=30),
+            "meetingRoom": get_meeting_state(user.uid),
+        }
+
+    return await asyncio.to_thread(_load)
+
+
+@app.post("/api/hr/research-skill")
+async def hr_research_skill_api(
+    body: HrResearchSkillBody, user: AuthUser = Depends(get_current_user)
+) -> dict[str, Any]:
+    def _run():
+        store = _get_store(user)
+        vault = store.load_vault()
+        memories = store.list_memories(limit=120)
+        lessons = [
+            m for m in memories
+            if m.get("kind") == "lesson" and m.get("active", True) and str(m.get("reviewStatus") or "approved") != "pending"
+        ]
+        _set_agent_state(user.uid, "hr", phase="thinking", progress=35, summary=f"Researching SKILL.md for: {body.topic[:70]}")
+        record_highway_packet(
+            user.uid,
+            from_node="founder",
+            to_node="hr",
+            lane="green",
+            kind="order",
+            label=f"HR skill research: {body.topic[:70]}",
+        )
+        try:
+            ok, skill_draft, note = research_and_draft_skill(
+                body.topic,
+                role_hint=body.roleHint,
+                vault=vault,
+                allowed_tools=body.allowedTools or None,
+                lessons=lessons,
+            )
+        finally:
+            _set_agent_state(user.uid, "hr", phase="ready", progress=100, summary="Skill research & security vetting complete.")
+
+        if not ok:
+            record_highway_packet(
+                user.uid,
+                from_node="hr",
+                to_node="ceo",
+                lane="red",
+                kind="alert",
+                label=f"HR vetting blocked skill: {note[:80]}",
+            )
+            raise HTTPException(status_code=400, detail=note)
+
+        prop = draft_upgrade_proposal_bullets(
+            target_id=body.roleHint if body.roleHint in ("ceo", "hr", "jev", "coder", "planner", "researcher", "strategist") else "ceo",
+            target_name=body.roleHint.upper(),
+            title=f"Install Vetted Skill · {skill_draft['name']}",
+            evidence=f"HR-01 researched public best practices for '{body.topic[:90]}'.",
+            proposed_change=f"Install pure-Markdown SKILL.md '{skill_draft['name']}' (tools: {', '.join(skill_draft.get('tools') or [])}).",
+            cost_note=f"Draft cost ${skill_draft.get('costUsd', 0.0):.4f}; security vetting: {note}.",
+            kpi_target="Improves specialist first-pass Jev score without adding raw scripts.",
+            kind="skill_install",
+            skill_draft=skill_draft,
+        )
+        saved_prop = store.save_upgrade_proposal(prop)
+        record_highway_packet(
+            user.uid,
+            from_node="hr",
+            to_node="founder",
+            lane="green",
+            kind="report",
+            label=f"Vetted skill ready: {skill_draft['name'][:70]}",
+        )
+        return {
+            "ok": True,
+            "vetting": note,
+            "skillDraft": skill_draft,
+            "proposal": saved_prop,
+            "upgradeProposals": store.list_upgrade_proposals(limit=30),
+            "liveAgents": _build_live_summary(user.uid),
+        }
+
+    return await asyncio.to_thread(_run)
+
+
+@app.post("/api/hr/proposals/{proposal_id}/decide")
+async def decide_hr_proposal_api(
+    proposal_id: str, body: HrProposalDecideBody, user: AuthUser = Depends(get_current_user)
+) -> dict[str, Any]:
+    def _run():
+        store = _get_store(user)
+        proposals = store.list_upgrade_proposals(limit=50)
+        prop = next((p for p in proposals if p["id"] == proposal_id), None)
+        if not prop:
+            raise HTTPException(status_code=404, detail="Upgrade proposal not found.")
+
+        status = "approved" if body.approved else "dismissed"
+        if body.approved:
+            skill_draft = prop.get("skillDraft")
+            if isinstance(skill_draft, dict) and skill_draft.get("instructions"):
+                store.save_skill(
+                    name=str(skill_draft.get("name") or prop.get("title") or "HR Vetted Skill"),
+                    description=str(skill_draft.get("description") or "HR-01 vetted SOP skill."),
+                    prompt=str(skill_draft["instructions"]),
+                    default_model="Auto-Route",
+                )
+            else:
+                bullets_text = " ".join(str(b) for b in (prop.get("bullets") or []))[:1200]
+                store.save_memory(
+                    {
+                        "kind": "lesson",
+                        "title": str(prop.get("title") or "Approved Upgrade Lesson")[:120],
+                        "content": bullets_text or "Founder-approved behavioral upgrade.",
+                        "tags": [str(prop.get("targetId") or "ceo"), "hr-approved"],
+                        "importance": 4,
+                        "active": True,
+                        "source": "owner",
+                        "reviewStatus": "approved",
+                        "scope": "global",
+                    }
+                )
+
+        updated = store.save_upgrade_proposal({**prop, "status": status}, proposal_id=proposal_id)
+        record_highway_packet(
+            user.uid,
+            from_node="founder",
+            to_node="hr",
+            lane="green" if body.approved else "red",
+            kind="control",
+            label=f"Proposal {status}: {str(prop.get('title') or '')[:70]}",
+        )
+        return {
+            "proposal": updated,
+            "upgradeProposals": store.list_upgrade_proposals(limit=30),
+            "skills": store.list_skills(),
+            "memories": store.list_memories(limit=120),
+            "liveAgents": _build_live_summary(user.uid),
+        }
+
+    return await asyncio.to_thread(_run)
+
+
+# ---------- Private Meeting Room (Room-Owned 100% Free Two-Way Voice Studio) ----------
+
+@app.post("/api/meeting/summon")
+async def meeting_summon_api(
+    body: MeetingSummonBody, user: AuthUser = Depends(get_current_user)
+) -> dict[str, Any]:
+    def _run():
+        store = _get_store(user)
+        sockets = store.load_sockets()
+        _update_org_cache(user.uid, sockets=sockets)
+        live = _build_live_summary(user.uid)
+        employees = (live.get("companyMap") or {}).get("employees") or []
+        tid = body.targetAgentId.strip().lower()
+        emp = next((e for e in employees if str(e.get("id") or "").lower() == tid), None)
+        if emp is None:
+            raise HTTPException(status_code=404, detail=f"Employee '{body.targetAgentId}' not found.")
+
+        session = summon_to_meeting(
+            user.uid,
+            target_agent_id=emp["id"],
+            target_callsign=str(emp.get("callsign") or emp["name"]),
+            target_name=str(emp.get("name") or emp["id"]),
+            target_role=str(emp.get("role") or ""),
+            include_hr=body.includeHr,
+            include_ceo=body.includeCeo,
+            reason=body.reason,
+        )
+        record_highway_packet(
+            user.uid,
+            from_node="founder",
+            to_node="hr",
+            lane="green",
+            kind="meeting",
+            label=f"Summon {session['targetCallsign']} to Meeting Room",
+            detail=body.reason[:140],
+        )
+        if emp["id"] != "hr":
+            record_highway_packet(
+                user.uid,
+                from_node="hr",
+                to_node=emp["id"],
+                lane="green",
+                kind="meeting",
+                label=f"HR-01 called {session['targetCallsign']} into Private Meeting Room",
+            )
+        return {"meeting": session, "liveAgents": _build_live_summary(user.uid)}
+
+    return await asyncio.to_thread(_run)
+
+
+@app.post("/api/meeting/speak")
+async def meeting_speak_api(
+    body: MeetingSpeakBody, user: AuthUser = Depends(get_current_user)
+) -> dict[str, Any]:
+    def _run():
+        from hq.memory import build_memory_context_block
+
+        meeting = get_meeting_state(user.uid)
+        if not meeting:
+            raise HTTPException(status_code=400, detail="No active Private Meeting Room session. Summon an employee first.")
+
+        store = _get_store(user)
+        vault = store.load_vault()
+        sockets = store.load_sockets()
+        by_id = {s["id"]: s for s in sockets}
+        memories = store.list_memories(limit=120)
+        lessons = [
+            m for m in memories
+            if m.get("kind") == "lesson" and m.get("active", True) and str(m.get("reviewStatus") or "approved") != "pending"
+        ]
+
+        tid = str(meeting["targetAgentId"])
+        tcall = str(meeting["targetCallsign"])
+        tname = str(meeting["targetName"])
+        trole = str(meeting.get("targetRole") or "")
+
+        append_meeting_turn(user.uid, speaker="founder", callsign="Founder", text=body.prompt.strip())
+
+        # Build natural spoken persona for whoever is seated in the Meeting Room
+        if tid in ("ceo", "hr", "jev"):
+            role_manual = compile_role_operating_manual(tid, lessons=lessons, max_chars=2600)
+            persona = f"You are {tcall} ({tname} — {trole}) of Botfather Mafia.\n{role_manual}"
+        else:
+            sock = by_id.get(tid) or {}
+            persona = (
+                f"You are {tcall} ({tname} — {trole}) of Botfather Mafia.\n"
+                f"{sock.get('mindset') or 'You are a dedicated specialist employee.'}"
+            )
+
+        mem_block = build_memory_context_block(memories, body.prompt)
+        room_rules = (
+            "\n\n[PRIVATE MEETING ROOM VOICE PROTOCOL]\n"
+            "You were summoned into the Private Meeting Room for a confidential 1-on-1 voice conversation with the Founder"
+            + (" (HR-01 is quietly witnessing for notes)." if body.includeHr and tid != "hr" else ".")
+            + "\nRespond directly in natural, respectful spoken English (2 to 4 crisp sentences — NO markdown tables, NO code fences, NO walls of text). "
+            "If the Founder points out a mistake or gives a new rule, own it clearly and state the exact adjustment you will make."
+        )
+
+        # Build conversational history from meeting transcript
+        updated_meeting = get_meeting_state(user.uid) or meeting
+        history_msgs: list[dict[str, str]] = []
+        for turn in (updated_meeting.get("transcript") or [])[:-1][-10:]:
+            history_msgs.append(
+                {
+                    "role": "user" if turn.get("speaker") == "founder" else "assistant",
+                    "content": str(turn.get("text") or ""),
+                }
+            )
+
+        sock_cfg = by_id.get(tid) or {}
+        raw_model = str(sock_cfg.get("model") or "Auto-Route")
+        chosen_model = select_auto_route_model(body.prompt, vault) if (raw_model == "Auto-Route" or tid == "ceo") else raw_model
+
+        _set_agent_state(user.uid, "orchestrator" if tid == "ceo" else tid, phase="thinking", progress=55, summary="Speaking in Private Meeting Room...", model=chosen_model)
+        try:
+            res = call_worker(
+                chosen_model,
+                f"{persona}{mem_block}{room_rules}",
+                body.prompt.strip(),
+                vault,
+                history=history_msgs,
+                timeout=35.0,
+            )
+        finally:
+            _set_agent_state(user.uid, "orchestrator" if tid == "ceo" else tid, phase="ready", progress=100, summary="In Private Meeting Room.", model=chosen_model)
+
+        if not res.ok:
+            raise HTTPException(status_code=400, detail=res.error or "Meeting room response failed.")
+
+        store.record_usage(
+            {
+                "model": res.model,
+                "inputTokens": res.input_tokens,
+                "outputTokens": res.output_tokens,
+                "cacheReadTokens": res.cache_read_tokens,
+                "costUsd": res.cost_usd,
+                "kind": "meeting_voice",
+            }
+        )
+
+        reply_text = (res.content or "").strip()
+        hr_note = ""
+        if body.includeHr and tid != "hr":
+            hr_note = f"HR-01 logged this exchange with {tcall}; click End & Debrief to distill a 1-4 bullet lesson."
+
+        meeting_after = append_meeting_turn(
+            user.uid,
+            speaker=tid,
+            callsign=tcall,
+            text=reply_text,
+            hr_note=hr_note,
+        )
+        record_highway_packet(
+            user.uid,
+            from_node=tid,
+            to_node="founder",
+            lane="green",
+            kind="meeting",
+            label=f"Meeting Room: {tcall} replied",
+            detail=reply_text[:120],
+        )
+        return {
+            "reply": reply_text,
+            "speakerId": tid,
+            "speakerCallsign": tcall,
+            "model": res.model,
+            "hrNote": hr_note,
+            "meeting": meeting_after,
+            "liveAgents": _build_live_summary(user.uid),
+            "budget": store.get_usage_summary(),
+        }
+
+    return await asyncio.to_thread(_run)
+
+
+@app.post("/api/meeting/close")
+async def meeting_close_api(
+    body: MeetingCloseBody, user: AuthUser = Depends(get_current_user)
+) -> dict[str, Any]:
+    def _run():
+        closed = close_meeting(user.uid)
+        if not closed:
+            return {
+                "summaryBullets": ["1. No active Private Meeting Room session was open."],
+                "proposal": None,
+                "upgradeProposals": _get_store(user).list_upgrade_proposals(limit=30),
+                "liveAgents": _build_live_summary(user.uid),
+            }
+
+        store = _get_store(user)
+        vault = store.load_vault()
+        debrief = distill_meeting_debrief(closed, vault=vault)
+        saved_prop = None
+        if body.saveProposal and debrief.get("proposal"):
+            saved_prop = store.save_upgrade_proposal(debrief["proposal"])
+
+        record_highway_packet(
+            user.uid,
+            from_node="hr",
+            to_node="founder",
+            lane="green",
+            kind="report",
+            label=f"Meeting debrief ready ({closed.get('targetCallsign', 'Agent')})",
+            detail=" ".join(debrief.get("bullets") or [])[:140],
+        )
+        return {
+            "closedMeeting": closed,
+            "summaryBullets": debrief.get("bullets") or [],
+            "proposal": saved_prop,
+            "upgradeProposals": store.list_upgrade_proposals(limit=30),
             "liveAgents": _build_live_summary(user.uid),
         }
 
