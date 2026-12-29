@@ -26,7 +26,7 @@ COMPANY_ROOMS: list[dict[str, Any]] = [
         "id": "executive",
         "name": "Executive Suite",
         "teamName": "Team Command",
-        "subtitle": "Directs departments, enforces Spend Shield, reports to Founder",
+        "subtitle": "CEO Botfather & HR-01 — directs rooms, vets skills, enforces Spend Shield",
         "order": 1,
     },
     {
@@ -61,7 +61,7 @@ COMPANY_ROOMS: list[dict[str, Any]] = [
         "id": "audit",
         "name": "Audit Chamber",
         "teamName": "Team Quality",
-        "subtitle": "4-axis Jev grading, green approvals & red revision loops",
+        "subtitle": "4-axis Jev grading, green approvals & zero-tolerance BREACH gate",
         "order": 6,
     },
 ]
@@ -82,12 +82,100 @@ _PACKET_LOCK = threading.Lock()
 _PACKET_SEQ: dict[str, int] = {}
 _PACKETS: dict[str, deque[dict[str, Any]]] = {}
 
+_MEETING_LOCK = threading.Lock()
+_MEETINGS: dict[str, dict[str, Any]] = {}
+
+
+def summon_to_meeting(
+    owner_id: str,
+    *,
+    target_agent_id: str,
+    target_callsign: str,
+    target_name: str,
+    target_role: str = "",
+    include_hr: bool = True,
+    include_ceo: bool = False,
+    reason: str = "",
+) -> dict[str, Any]:
+    """Seat an employee in the Private Meeting Room (1-on-1 with Founder, optionally witnessed by HR-01/CEO)."""
+    tid = str(target_agent_id or "ceo").strip()[:48]
+    now_str = time.strftime("%H:%M:%S")
+    session = {
+        "active": True,
+        "id": f"mtg-{int(time.time() * 1000)}",
+        "targetAgentId": tid,
+        "targetCallsign": str(target_callsign or tid).strip()[:48],
+        "targetName": str(target_name or tid).strip()[:80],
+        "targetRole": str(target_role or "").strip()[:120],
+        "includeHr": bool(include_hr) if tid != "hr" else True,
+        "includeCeo": bool(include_ceo) if tid != "ceo" else True,
+        "reason": str(reason or "").strip()[:240],
+        "startedAt": now_str,
+        "transcript": [],
+    }
+    with _MEETING_LOCK:
+        _MEETINGS[owner_id] = session
+        return {**session, "transcript": list(session["transcript"])}
+
+
+def append_meeting_turn(
+    owner_id: str,
+    *,
+    speaker: str,
+    callsign: str,
+    text: str,
+    hr_note: str = "",
+) -> dict[str, Any] | None:
+    """Append a spoken turn to the owner's active Private Meeting Room transcript (bounded to 40 turns)."""
+    with _MEETING_LOCK:
+        session = _MEETINGS.get(owner_id)
+        if not session or not session.get("active"):
+            return None
+        turn = {
+            "speaker": str(speaker or "founder").strip()[:32],
+            "callsign": str(callsign or speaker).strip()[:48],
+            "text": str(text or "").strip()[:2400],
+            "hrNote": str(hr_note or "").strip()[:400],
+            "timestamp": time.strftime("%H:%M:%S"),
+        }
+        transcript = session.setdefault("transcript", [])
+        transcript.append(turn)
+        if len(transcript) > 40:
+            del transcript[:-40]
+        return {**session, "transcript": [dict(t) for t in transcript]}
+
+
+def get_meeting_state(owner_id: str) -> dict[str, Any] | None:
+    """Return the active Private Meeting Room session for this owner, or None."""
+    with _MEETING_LOCK:
+        session = _MEETINGS.get(owner_id)
+        if not session or not session.get("active"):
+            return None
+        return {**session, "transcript": [dict(t) for t in session.get("transcript") or []]}
+
+
+def close_meeting(owner_id: str) -> dict[str, Any] | None:
+    """Close and return the owner's active Private Meeting Room session."""
+    with _MEETING_LOCK:
+        session = _MEETINGS.pop(owner_id, None)
+        if not session:
+            return None
+        closed = {**session, "active": False, "closedAt": time.strftime("%H:%M:%S")}
+        closed["transcript"] = [dict(t) for t in session.get("transcript") or []]
+        return closed
+
+
+def clear_meeting_state(owner_id: str) -> None:
+    """Reset any active meeting room state for an owner."""
+    with _MEETING_LOCK:
+        _MEETINGS.pop(owner_id, None)
+
 
 def _infer_node_room(node_id: str, room_lookup: dict[str, str]) -> str:
     nid = str(node_id or "").strip().lower()
     if nid == "founder":
         return "founder"
-    if nid in ("ceo", "orchestrator"):
+    if nid in ("ceo", "orchestrator", "hr"):
         return "executive"
     if nid in room_lookup:
         return room_lookup[nid]
@@ -531,4 +619,5 @@ def build_company_map_snapshot(
         ],
         "greenCount": green_count,
         "redCount": red_count,
+        "meetingRoom": get_meeting_state(owner_id),
     }

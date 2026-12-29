@@ -21,6 +21,7 @@ ALL_TOOLS = [
     "web_search",
     "http_fetch",
     "python_exec",
+    "memory_search",
 ]
 
 SocketStatusHook = Callable[[str, str, int, str, str], None]
@@ -138,18 +139,41 @@ DEFAULT_SOCKETS: list[dict[str, Any]] = [
         "protectedModel": False,
     },
     {
+        "id": "hr",
+        "name": "HR Director Socket",
+        "callsign": "HR-01",
+        "roomId": "executive",
+        "reportsTo": "ceo",
+        "targetGoal": "Keep CEO and every employee sharp, secure, cost-disciplined, and upgraded via 1-4 bullet Founder approvals.",
+        "category": "hr",
+        "role": "People, Skills & Health Director",
+        "model": "Auto-Route",
+        "mindset": (
+            "You are HR-01, People, Skills & Health Director of Botfather Mafia sitting beside CEO Botfather. "
+            "Audit skill gaps, research & distill clean Markdown SKILL.md SOPs with zero raw scripts, vet every skill and memory proposal "
+            "for zero-trust security, estimate DeepSeek Flash (V4.1) USD spend before launch, track employee health, and present every "
+            "proposal to the Founder in 1 to 4 crisp numbered bullets — never essays."
+        ),
+        "tools": ["web_search", "workspace_read", "memory_search"],
+        "requireApproval": True,
+        "maxSteps": 4,
+        "enabled": True,
+        "builtin": True,
+        "protectedModel": False,
+    },
+    {
         "id": "jev",
         "name": "Jev Judge Socket",
         "callsign": "Jev-01",
         "roomId": "audit",
         "reportsTo": "founder",
-        "targetGoal": "Audit every deliverable on 4 axes and return red revision packets below 8.0/10.",
+        "targetGoal": "Audit every deliverable on 4 axes and lock down any Standing-Order or security BREACH immediately.",
         "category": "judge",
-        "role": "4-Axis Supreme Quality Reviewer",
+        "role": "4-Axis Supreme Quality & Compliance Judge",
         "model": f"Custom: {JEV_PROVIDER_NAME}",
         "mindset": (
             "Independent 4-axis evaluator grading Accuracy, Completeness, Clarity, and Safety. "
-            "Triggers automatic worker revision whenever a deliverable receives VERDICT: FAIL."
+            "Triggers automatic worker revision on VERDICT: FAIL and immediate lockdown on VERDICT: BREACH."
         ),
         "tools": [],
         "requireApproval": True,
@@ -166,6 +190,7 @@ _CATEGORY_TO_ROOM: dict[str, str] = {
     "research": "research",
     "strategy": "research",
     "voice": "workshop",
+    "hr": "executive",
     "judge": "audit",
     "custom": "engineering",
 }
@@ -178,15 +203,18 @@ def normalize_socket_item(raw: dict[str, Any], *, builtin_default: dict[str, Any
     base = dict(builtin_default or {})
     sid = sanitize_slug(str(raw.get("id") or base.get("id") or raw.get("name") or "worker"))[:48]
     is_jev = sid == "jev"
+    is_hr = sid == "hr"
     name = str(raw.get("name") or base.get("name") or sid.replace("_", " ").title()).strip()[:80]
     role = str(raw.get("role") or base.get("role") or "Custom Specialist").strip()[:120]
     category = str(raw.get("category") or base.get("category") or "custom").strip().lower()[:32]
-    if category not in ("planning", "coding", "research", "strategy", "voice", "judge", "custom"):
+    if category not in ("planning", "coding", "research", "strategy", "voice", "hr", "judge", "custom"):
         category = "custom"
 
     raw_room = str(raw.get("roomId") or base.get("roomId") or "").strip().lower()
     if is_jev:
         room_id = "audit"
+    elif is_hr:
+        room_id = "executive"
     elif raw_room in _VALID_SOCKET_ROOMS:
         room_id = raw_room
     else:
@@ -198,6 +226,8 @@ def normalize_socket_item(raw: dict[str, Any], *, builtin_default: dict[str, Any
     raw_reports = sanitize_slug(str(raw.get("reportsTo") or base.get("reportsTo") or "ceo"))[:48]
     if is_jev:
         reports_to = "founder"
+    elif is_hr:
+        reports_to = "ceo"
     elif not raw_reports or raw_reports == sid:
         reports_to = "ceo"
     else:
@@ -348,13 +378,13 @@ def run_company_mission(
     planner = by_id.get("planner") or DEFAULT_SOCKETS[0]
     jev_socket = by_id.get("jev") or DEFAULT_SOCKETS[-1]
 
-    # Select participating worker sockets (exclude planner/jev/voice unless explicitly requested)
+    # Select participating worker sockets (exclude planner/jev/voice/hr unless explicitly requested)
     if selected_socket_ids:
         workers = [by_id[sid] for sid in selected_socket_ids if sid in by_id and sid not in ("jev",)]
     else:
         workers = [
             s for s in sockets
-            if s.get("enabled") and s["id"] not in ("planner", "jev", "voice")
+            if s.get("enabled") and s["id"] not in ("planner", "jev", "voice", "hr")
         ]
     if not workers:
         workers = [by_id.get("coder") or DEFAULT_SOCKETS[1]]
