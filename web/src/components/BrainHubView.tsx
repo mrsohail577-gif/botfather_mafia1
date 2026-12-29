@@ -302,38 +302,143 @@ export const BrainHubView: React.FC<Props> = ({
             </form>
           )}
 
-          {memories.length === 0 ? (
+          {/* Quiet Pending Agent Memory Proposals Banner (shown only when pending items exist) */}
+          {memories.some((m) => m.reviewStatus === 'pending') && (
+            <div
+              style={{
+                padding: '14px 16px',
+                borderRadius: 14,
+                background: 'var(--surface-subtle)',
+                display: 'grid',
+                gap: 10,
+                marginBottom: 12,
+              }}
+            >
+              <strong style={{ fontSize: '0.86rem', color: 'var(--ink-strong)' }}>
+                Pending Agent Memory Proposals ({memories.filter((m) => m.reviewStatus === 'pending').length})
+              </strong>
+              <div style={{ display: 'grid', gap: 8 }}>
+                {memories
+                  .filter((m) => m.reviewStatus === 'pending')
+                  .map((pm) => (
+                    <div
+                      key={pm.id}
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        gap: 12,
+                        flexWrap: 'wrap',
+                        padding: '10px 12px',
+                        borderRadius: 12,
+                        background: 'var(--surface)',
+                      }}
+                    >
+                      <div style={{ flex: 1, minWidth: 200, display: 'grid', gap: 3 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                          <strong style={{ fontSize: '0.85rem', color: 'var(--ink-strong)' }}>{pm.title}</strong>
+                          <span className="cc-flow-chip" style={{ padding: '2px 8px', fontSize: '0.7rem' }}>
+                            {pm.kind}
+                          </span>
+                          {pm.scope && (
+                            <span className="cc-flow-chip" style={{ padding: '2px 8px', fontSize: '0.7rem' }}>
+                              {pm.scope}
+                            </span>
+                          )}
+                        </div>
+                        <span style={{ fontSize: '0.8rem', color: 'var(--ink-muted)', lineHeight: 1.45 }}>
+                          {pm.content}
+                        </span>
+                      </div>
+                      <div style={{ display: 'flex', gap: 6 }}>
+                        <button
+                          type="button"
+                          className="cc-btn cc-btn-primary"
+                          style={{ minHeight: 32 }}
+                          disabled={busy}
+                          onClick={async () => {
+                            setBusy(true);
+                            try {
+                              const res = await apiFetch<{ memories: PersonalMemory[] }>(
+                                `/api/memories/${pm.id}`,
+                                token,
+                                {
+                                  method: 'PUT',
+                                  body: JSON.stringify({
+                                    kind: pm.kind,
+                                    title: pm.title,
+                                    content: pm.content,
+                                    tags: pm.tags,
+                                    importance: pm.importance,
+                                    active: true,
+                                    scope: pm.scope || 'global',
+                                    reviewStatus: 'approved',
+                                  }),
+                                }
+                              );
+                              onMemoriesChange(res.memories);
+                            } finally {
+                              setBusy(false);
+                            }
+                          }}
+                        >
+                          Approve
+                        </button>
+                        <button
+                          type="button"
+                          className="cc-btn"
+                          style={{ minHeight: 32 }}
+                          disabled={busy}
+                          onClick={() => void deleteMemory(pm.id)}
+                        >
+                          Dismiss
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+              </div>
+            </div>
+          )}
+
+          {memories.filter((m) => m.reviewStatus !== 'pending').length === 0 ? (
             <div style={{ padding: '24px 0', color: 'var(--ink-muted)', fontSize: '0.86rem' }}>
-              No Standing Orders or personal memories yet. Click <strong>Add Memory</strong> above or tell Botfather in Command chat to remember something.
+              No active Standing Orders or personal memories yet. Click <strong>Add Memory</strong> above or tell Botfather in Command chat to remember something.
             </div>
           ) : (
             <div className="cc-row-list">
-              {memories.map((m) => (
-                <div key={m.id} className="cc-row">
-                  <div style={{ flex: 1, minWidth: 220, display: 'grid', gap: 4 }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                      <strong style={{ fontSize: '0.9rem', color: 'var(--ink-strong)' }}>{m.title}</strong>
-                      <span className="cc-flow-chip" style={{ padding: '2px 8px', fontSize: '0.72rem' }}>
-                        {m.kind.replace('_', ' ')}
-                      </span>
-                      {m.source === 'agent' && (
-                        <span className="cc-flow-chip" style={{ padding: '2px 8px', fontSize: '0.72rem', color: 'var(--sage-deep)' }}>
-                          Agent Learned
+              {memories
+                .filter((m) => m.reviewStatus !== 'pending')
+                .map((m) => (
+                  <div key={m.id} className="cc-row">
+                    <div style={{ flex: 1, minWidth: 220, display: 'grid', gap: 4 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                        <strong style={{ fontSize: '0.9rem', color: 'var(--ink-strong)' }}>{m.title}</strong>
+                        <span className="cc-flow-chip" style={{ padding: '2px 8px', fontSize: '0.72rem' }}>
+                          {m.kind.replace('_', ' ')}
                         </span>
-                      )}
+                        {m.scope && m.scope !== 'global' && (
+                          <span className="cc-flow-chip" style={{ padding: '2px 8px', fontSize: '0.72rem' }}>
+                            {m.scope}
+                          </span>
+                        )}
+                        {m.source === 'agent' && (
+                          <span className="cc-flow-chip" style={{ padding: '2px 8px', fontSize: '0.72rem', color: 'var(--sage-deep)' }}>
+                            Agent Learned
+                          </span>
+                        )}
+                      </div>
+                      <div style={{ fontSize: '0.84rem', color: 'var(--ink-muted)', lineHeight: 1.45 }}>{m.content}</div>
                     </div>
-                    <div style={{ fontSize: '0.84rem', color: 'var(--ink-muted)', lineHeight: 1.45 }}>{m.content}</div>
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      <button type="button" className="cc-btn" style={{ minHeight: 32 }} disabled={busy} onClick={() => void toggleMemory(m)}>
+                        {m.active ? 'Disable' : 'Enable'}
+                      </button>
+                      <button type="button" className="cc-btn" style={{ minHeight: 32, padding: '0 10px' }} disabled={busy} onClick={() => void deleteMemory(m.id)}>
+                        <Trash2 size={14} />
+                      </button>
+                    </div>
                   </div>
-                  <div style={{ display: 'flex', gap: 6 }}>
-                    <button type="button" className="cc-btn" style={{ minHeight: 32 }} disabled={busy} onClick={() => void toggleMemory(m)}>
-                      {m.active ? 'Disable' : 'Enable'}
-                    </button>
-                    <button type="button" className="cc-btn" style={{ minHeight: 32, padding: '0 10px' }} disabled={busy} onClick={() => void deleteMemory(m.id)}>
-                      <Trash2 size={14} />
-                    </button>
-                  </div>
-                </div>
-              ))}
+                ))}
             </div>
           )}
         </div>

@@ -18,6 +18,7 @@ import type {
   AutomationRule,
   AutomationRun,
   BudgetSummary,
+  LiveAgentSnapshot,
   McpServer,
   ModelSocket,
   SkillDraft,
@@ -35,6 +36,7 @@ interface Props {
   onAutomationsChange: (items: AutomationRule[], runs?: AutomationRun[]) => void;
   onMcpServersChange: (items: McpServer[]) => void;
   onSkillDraftsAdded: (drafts: SkillDraft[]) => void;
+  onLiveAgentsUpdate?: (snap: LiveAgentSnapshot) => void;
 }
 
 type MissionSection = 'blueprints' | 'routines' | 'connectors';
@@ -62,6 +64,7 @@ export const MissionsHubView: React.FC<Props> = ({
   onAutomationsChange,
   onMcpServersChange,
   onSkillDraftsAdded,
+  onLiveAgentsUpdate,
 }) => {
   const [sec, setSec] = useState<MissionSection>('blueprints');
   const [busy, setBusy] = useState(false);
@@ -132,7 +135,7 @@ export const MissionsHubView: React.FC<Props> = ({
           : 'Saving your Claude blueprint & starting DeepSeek V4.1 autonomous build...'
     );
     try {
-      const res = await apiFetch<{ goal: AgentGoal; goals: AgentGoal[]; budget?: BudgetSummary }>(
+      const res = await apiFetch<{ goal: AgentGoal; goals: AgentGoal[]; budget?: BudgetSummary; liveAgents?: LiveAgentSnapshot }>(
         '/api/blueprints/factory',
         token,
         {
@@ -149,6 +152,7 @@ export const MissionsHubView: React.FC<Props> = ({
         }
       );
       onGoalsChange(res.goals, res.budget);
+      if (res.liveAgents && onLiveAgentsUpdate) onLiveAgentsUpdate(res.liveAgents);
       setProjectName('');
       setIdea('');
       setImportedBlueprint('');
@@ -172,7 +176,7 @@ export const MissionsHubView: React.FC<Props> = ({
     setError('');
     setNotice('Saving enhanced Blueprint to cloud workspace & launching DeepSeek V4.1 worker...');
     try {
-      const res = await apiFetch<{ goal: AgentGoal; goals: AgentGoal[]; budget?: BudgetSummary }>(
+      const res = await apiFetch<{ goal: AgentGoal; goals: AgentGoal[]; budget?: BudgetSummary; liveAgents?: LiveAgentSnapshot }>(
         `/api/blueprints/${goalId}/import-enhanced`,
         token,
         {
@@ -185,6 +189,7 @@ export const MissionsHubView: React.FC<Props> = ({
         }
       );
       onGoalsChange(res.goals, res.budget);
+      if (res.liveAgents && onLiveAgentsUpdate) onLiveAgentsUpdate(res.liveAgents);
       setHandoffPaste((prev) => ({ ...prev, [goalId]: '' }));
       flash(`Enhanced Blueprint imported & built (${res.goal.status}).`);
     } catch (err) {
@@ -199,12 +204,13 @@ export const MissionsHubView: React.FC<Props> = ({
     setError('');
     setNotice('Resuming DeepSeek V4.1 autonomous coding worker from last checkpoint...');
     try {
-      const res = await apiFetch<{ goal: AgentGoal; goals: AgentGoal[]; budget?: BudgetSummary }>(
+      const res = await apiFetch<{ goal: AgentGoal; goals: AgentGoal[]; budget?: BudgetSummary; liveAgents?: LiveAgentSnapshot }>(
         `/api/blueprints/${goalId}/build`,
         token,
         { method: 'POST' }
       );
       onGoalsChange(res.goals, res.budget);
+      if (res.liveAgents && onLiveAgentsUpdate) onLiveAgentsUpdate(res.liveAgents);
       flash(`Mission "${res.goal.title}" updated (${res.goal.status}).`);
     } catch (err) {
       fail(err);
@@ -659,9 +665,20 @@ export const MissionsHubView: React.FC<Props> = ({
                       <div key={st.index} className="cc-tl-item">
                         <span className={`cc-tl-dot ${st.status}`} />
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 8, flexWrap: 'wrap' }}>
-                          <strong style={{ fontSize: '0.85rem', color: 'var(--ink-strong)' }}>
-                            {st.index}. {st.title}
-                          </strong>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                            <strong style={{ fontSize: '0.85rem', color: 'var(--ink-strong)' }}>
+                              {st.index}. {st.title}
+                            </strong>
+                            {st.replanned && (
+                              <span
+                                className="cc-flow-chip"
+                                title={st.replanNote || 'Replanned dynamically by Mr. Alpha-1'}
+                                style={{ padding: '1px 7px', fontSize: '0.7rem', color: 'var(--amber)' }}
+                              >
+                                Replanned
+                              </span>
+                            )}
+                          </div>
                           <span style={{ fontSize: '0.74rem', fontWeight: 600, color: st.status === 'done' ? 'var(--sage-deep)' : st.status === 'failed' ? '#D94B4B' : 'var(--ink-soft)' }}>
                             {st.status}{st.model ? ` · ${st.model}` : ''}
                           </span>

@@ -21,6 +21,7 @@ import { CompanyFloorplanModal } from './components/CompanyFloorplanModal';
 import { LandingView } from './components/landing/LandingView';
 import { LiveInspectorDrawer } from './components/LiveInspectorDrawer';
 import { MissionsHubView } from './components/MissionsHubView';
+import { PrivateMeetingRoomModal } from './components/PrivateMeetingRoomModal';
 import { VaultHubView } from './components/VaultHubView';
 
 const NAV_ITEMS: Array<{
@@ -105,11 +106,21 @@ export const App: React.FC = () => {
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [hqMapOpen, setHqMapOpen] = useState(false);
   const [focusedEmployeeId, setFocusedEmployeeId] = useState<string>('ceo');
+  const [meetingRoomOpen, setMeetingRoomOpen] = useState(false);
+  const [meetingTargetId, setMeetingTargetId] = useState<string>('ceo');
 
   const openCompanyFloorplan = (empId?: string) => {
     if (empId) setFocusedEmployeeId(empId);
     setInspectorOpen(false);
+    setMeetingRoomOpen(false);
     setHqMapOpen(true);
+  };
+
+  const openMeetingRoom = (empId = 'ceo') => {
+    setMeetingTargetId(empId || 'ceo');
+    setInspectorOpen(false);
+    setHqMapOpen(false);
+    setMeetingRoomOpen(true);
   };
 
   // Sync theme to document root & follow system changes if user hasn't manually overridden
@@ -148,14 +159,15 @@ export const App: React.FC = () => {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (hqMapOpen) setHqMapOpen(false);
+        if (meetingRoomOpen) setMeetingRoomOpen(false);
+        else if (hqMapOpen) setHqMapOpen(false);
         else if (inspectorOpen) setInspectorOpen(false);
         else if (tab !== 'command') setTab('command');
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [hqMapOpen, inspectorOpen, tab]);
+  }, [meetingRoomOpen, hqMapOpen, inspectorOpen, tab]);
 
   // Visibility-aware 2.5s live highway sync ONLY while HQ Map is open or agents are actively running
   useEffect(() => {
@@ -437,6 +449,7 @@ export const App: React.FC = () => {
             }
             onOpenAgentsPopup={() => setInspectorOpen(true)}
             onExpandCompanyMap={(empId) => openCompanyFloorplan(empId)}
+            onOpenMeetingRoom={(empId) => openMeetingRoom(empId || 'ceo')}
           />
         )}
 
@@ -449,6 +462,7 @@ export const App: React.FC = () => {
             automations={data.automations || []}
             automationRuns={data.automationRuns || []}
             mcpServers={data.mcpServers || []}
+            onLiveAgentsUpdate={setLiveAgents}
             onGoalsChange={(goals, nextBudget) =>
               setData((prev) =>
                 prev
@@ -586,6 +600,44 @@ export const App: React.FC = () => {
           setJumpSocketId(sid);
           setTab('command');
         }}
+        onSummonToMeeting={(empId) => openMeetingRoom(empId)}
+        onProposalsChange={(upgradeProposals, skills, memories) =>
+          setData((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  upgradeProposals,
+                  skills: skills ?? prev.skills,
+                  memories: memories ?? prev.memories,
+                }
+              : prev
+          )
+        }
+      />
+
+      {/* Private Meeting Room — Room-Owned 100% Free Two-Way Voice Studio */}
+      <PrivateMeetingRoomModal
+        open={meetingRoomOpen}
+        token={idToken}
+        initialTargetId={meetingTargetId}
+        employees={liveAgents.companyMap?.employees || []}
+        onClose={() => setMeetingRoomOpen(false)}
+        onLiveUpdate={setLiveAgents}
+        onBudgetUpdate={(nextBudget) =>
+          setData((prev) => (prev ? { ...prev, budget: nextBudget } : prev))
+        }
+        onProposalsUpdate={(upgradeProposals, skills, memories) =>
+          setData((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  upgradeProposals,
+                  skills: skills ?? prev.skills,
+                  memories: memories ?? prev.memories,
+                }
+              : prev
+          )
+        }
       />
 
       {/* Calm Slide-Over Live Execution Drawer */}

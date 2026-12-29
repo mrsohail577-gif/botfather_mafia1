@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   LayoutGrid,
   List,
+  Mic,
   Network,
   Pause,
   Play,
@@ -14,10 +15,14 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import type {
+  AgentOsPayload,
   CompanyEmployee,
   CompanyRoom,
   LiveAgentSnapshot,
   ModelSocket,
+  PersonalMemory,
+  Skill,
+  UpgradeProposal,
 } from '../types';
 import { EmployeeDossierPanel } from './EmployeeDossierPanel';
 
@@ -32,6 +37,8 @@ interface Props {
   onSocketsChange: (sockets: ModelSocket[]) => void;
   onLiveUpdate: (snapshot: LiveAgentSnapshot) => void;
   onUseInChat: (socketId: string) => void;
+  onSummonToMeeting: (employeeId: string) => void;
+  onProposalsChange?: (proposals: UpgradeProposal[], skills?: Skill[], memories?: PersonalMemory[]) => void;
 }
 
 const EDGE_PATHS: Record<
@@ -120,6 +127,8 @@ export const CompanyFloorplanModal: React.FC<Props> = ({
   onSocketsChange,
   onLiveUpdate,
   onUseInChat,
+  onSummonToMeeting,
+  onProposalsChange,
 }) => {
   const [selectedId, setSelectedId] = useState<string>(initialEmployeeId || 'ceo');
   const [pausedMotion, setPausedMotion] = useState(false);
@@ -128,6 +137,7 @@ export const CompanyFloorplanModal: React.FC<Props> = ({
     typeof window !== 'undefined' && window.innerWidth < 820 ? 'roster' : 'floorplan'
   );
   const [rehearsing, setRehearsing] = useState(false);
+  const [agentOs, setAgentOs] = useState<AgentOsPayload | null>(null);
 
   // Per-room "+ Hire Agent" progressive-disclosure state
   const [hireRoomId, setHireRoomId] = useState<string | null>(null);
@@ -142,6 +152,21 @@ export const CompanyFloorplanModal: React.FC<Props> = ({
       setSelectedId(initialEmployeeId);
     }
   }, [open, initialEmployeeId]);
+
+  useEffect(() => {
+    if (!open || !token) return;
+    let alive = true;
+    apiFetch<AgentOsPayload>('/api/agent-os', token)
+      .then((res) => {
+        if (alive) setAgentOs(res);
+      })
+      .catch(() => {
+        // non-fatal; dossier falls back cleanly to local metadata
+      });
+    return () => {
+      alive = false;
+    };
+  }, [open, token]);
 
   if (!open) return null;
 
@@ -345,6 +370,15 @@ export const CompanyFloorplanModal: React.FC<Props> = ({
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="cc-btn cc-btn-primary cc-action-compact"
+              onClick={() => onSummonToMeeting(selectedEmployee?.id || 'ceo')}
+              title="Open Private Meeting Room (100% Free Two-Way Voice Studio)"
+            >
+              <Mic size={13} aria-hidden="true" />
+              <span>{map?.meetingRoom?.active ? `In Meeting: ${map.meetingRoom.targetCallsign}` : 'Meeting Room'}</span>
+            </button>
             <span className="cc-lane-pill green">
               <span aria-hidden="true" style={{ width: 6, height: 6, borderRadius: '50%', background: '#10B981' }} />
               <span>Green OK: {map?.greenCount ?? 0}</span>
@@ -797,12 +831,21 @@ export const CompanyFloorplanModal: React.FC<Props> = ({
               sockets={sockets}
               models={models}
               packets={packets}
+              agentOs={agentOs}
               onSelectEmployee={setSelectedId}
               onSocketsChange={onSocketsChange}
               onLiveUpdate={onLiveUpdate}
               onUseInChat={(socketId) => {
                 onClose();
                 onUseInChat(socketId);
+              }}
+              onSummonToMeeting={(empId) => {
+                onClose();
+                onSummonToMeeting(empId);
+              }}
+              onProposalsChange={(proposals, skills, memories) => {
+                setAgentOs((prev) => (prev ? { ...prev, upgradeProposals: proposals } : prev));
+                if (onProposalsChange) onProposalsChange(proposals, skills, memories);
               }}
             />
           )}

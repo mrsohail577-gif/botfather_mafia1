@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Check,
   MessageSquare,
+  Mic,
   Pause,
   Pencil,
   Play,
@@ -10,11 +12,15 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import type {
+  AgentOsPayload,
   CompanyEmployee,
   CompanyRoom,
   HighwayPacket,
   LiveAgentSnapshot,
   ModelSocket,
+  PersonalMemory,
+  Skill,
+  UpgradeProposal,
 } from '../types';
 
 interface Props {
@@ -25,10 +31,13 @@ interface Props {
   sockets: ModelSocket[];
   models: string[];
   packets: HighwayPacket[];
+  agentOs?: AgentOsPayload | null;
   onSelectEmployee: (employeeId: string) => void;
   onSocketsChange: (sockets: ModelSocket[]) => void;
   onLiveUpdate: (snapshot: LiveAgentSnapshot) => void;
   onUseInChat: (socketId: string) => void;
+  onSummonToMeeting?: (employeeId: string) => void;
+  onProposalsChange?: (proposals: UpgradeProposal[], skills?: Skill[], memories?: PersonalMemory[]) => void;
 }
 
 type DossierTab = 'overview' | 'skills' | 'lessons';
@@ -69,10 +78,13 @@ export const EmployeeDossierPanel: React.FC<Props> = ({
   sockets,
   models,
   packets,
+  agentOs,
   onSelectEmployee,
   onSocketsChange,
   onLiveUpdate,
   onUseInChat,
+  onSummonToMeeting,
+  onProposalsChange,
 }) => {
   const matchedSocket = sockets.find((s) => s.id === employee.socketId);
   const [activeTab, setActiveTab] = useState<DossierTab>('overview');
@@ -112,7 +124,36 @@ export const EmployeeDossierPanel: React.FC<Props> = ({
     .slice(0, 8);
 
   const alertLessons = empPackets.filter((p) => p.lane === 'red').slice(0, 5);
+  const liveSkillDocs = (agentOs?.skills || []).filter((sk) => sk.role === employee.id);
   const roleSkills = ROLE_SKILL_CATALOG[employee.id] || [];
+  const healthCard = agentOs?.healthScorecards?.[employee.id];
+  const pendingProposals = (agentOs?.upgradeProposals || []).filter(
+    (p) => p.status === 'pending' && (p.targetId === employee.id || employee.id === 'hr')
+  );
+
+  const handleDecideProposal = async (proposalId: string, approved: boolean) => {
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      const res = await apiFetch<{
+        upgradeProposals: UpgradeProposal[];
+        skills: Skill[];
+        memories: PersonalMemory[];
+        liveAgents: LiveAgentSnapshot;
+      }>(`/api/hr/proposals/${proposalId}/decide`, token, {
+        method: 'POST',
+        body: JSON.stringify({ approved }),
+      });
+      onLiveUpdate(res.liveAgents);
+      if (onProposalsChange) onProposalsChange(res.upgradeProposals, res.skills, res.memories);
+      setNotice(approved ? 'Upgrade approved & applied.' : 'Proposal dismissed.');
+    } catch (err: unknown) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const isRevising = employee.phase === 'revising' || employee.phase === 'awaiting_approval';
   const isWorking = ['thinking', 'running', 'auditing'].includes(employee.phase);
@@ -432,14 +473,67 @@ export const EmployeeDossierPanel: React.FC<Props> = ({
             )}
           </div>
 
-          {/* Direct Controls: Command Chat, Pause/Resume, Steer & Dismiss */}
+          {/* Health Scorecard (HR-01 live telemetry) */}
+          {healthCard && (
+            <div
+              className="cc-dossier-section"
+              style={{
+                padding: '10px 12px',
+                borderRadius: 12,
+                background:
+                  healthCard.status === 'breach'
+                    ? 'color-mix(in srgb, #E11D48 10%, transparent)'
+                    : 'var(--surface-subtle)',
+                gap: 6,
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <span className="cc-dossier-label">HR-01 Health Scorecard</span>
+                <span
+                  className="cc-mono-value"
+                  style={{
+                    fontSize: '0.72rem',
+                    fontWeight: 700,
+                    color:
+                      healthCard.status === 'breach'
+                        ? '#E11D48'
+                        : healthCard.status === 'coaching_needed'
+                        ? 'var(--amber)'
+                        : '#10B981',
+                  }}
+                >
+                  {healthCard.status.replace('_', ' ').toUpperCase()}
+                </span>
+              </div>
+              <div
+                className="cc-mono-value"
+                style={{ display: 'flex', gap: 12, flexWrap: 'wrap', fontSize: '0.74rem', color: 'var(--ink-muted)' }}
+              >
+                <span>Jev Pass: {healthCard.jevPassRate}%</span>
+                <span>Breaches: {healthCard.breachCount}</span>
+                <span>Red Flags: {healthCard.redPackets}</span>
+              </div>
+            </div>
+          )}
+
+          {/* Direct Controls: Call to Meeting Room, Command Chat, Pause/Resume, Steer & Dismiss */}
           <div className="cc-dossier-section">
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-              {employee.socketId && !employee.protectedModel && (
+              {onSummonToMeeting && (
                 <button
                   type="button"
                   className="cc-btn cc-btn-primary cc-action-compact"
                   style={{ flex: 1 }}
+                  onClick={() => onSummonToMeeting(employee.id)}
+                >
+                  <Mic size={13} aria-hidden="true" />
+                  <span>Call to Meeting Room</span>
+                </button>
+              )}
+              {employee.socketId && !employee.protectedModel && (
+                <button
+                  type="button"
+                  className="cc-btn cc-action-compact"
                   onClick={() => onUseInChat(employee.socketId)}
                 >
                   <MessageSquare size={13} aria-hidden="true" />
@@ -612,7 +706,41 @@ export const EmployeeDossierPanel: React.FC<Props> = ({
 
           <div className="cc-dossier-section">
             <span className="cc-dossier-label">Structured SKILL.md Manuals</span>
-            {roleSkills.length === 0 ? (
+            {liveSkillDocs.length > 0 ? (
+              <div style={{ display: 'grid', gap: 8 }}>
+                {liveSkillDocs.map((sk) => (
+                  <details
+                    key={sk.id}
+                    style={{
+                      padding: '10px 12px',
+                      borderRadius: 12,
+                      background: 'var(--surface-subtle)',
+                    }}
+                  >
+                    <summary style={{ cursor: 'pointer', listStyle: 'none', display: 'grid', gap: 3 }}>
+                      <span className="cc-mono-value" style={{ fontSize: '0.78rem', fontWeight: 600, color: 'var(--ink-strong)' }}>
+                        {sk.id}.md · v{sk.version}
+                      </span>
+                      <span style={{ fontSize: '0.78rem', color: 'var(--ink-muted)', lineHeight: 1.45 }}>
+                        {sk.purpose}
+                      </span>
+                    </summary>
+                    <pre
+                      style={{
+                        marginTop: 10,
+                        whiteSpace: 'pre-wrap',
+                        fontSize: '0.74rem',
+                        lineHeight: 1.5,
+                        color: 'var(--ink-muted)',
+                        fontFamily: 'var(--font-mono)',
+                      }}
+                    >
+                      {sk.body}
+                    </pre>
+                  </details>
+                ))}
+              </div>
+            ) : roleSkills.length === 0 ? (
               <p style={{ margin: 0, fontSize: '0.81rem', color: 'var(--ink-muted)', lineHeight: 1.5 }}>
                 No dedicated SKILL.md manual bound yet. HR-01 will draft and vet role skills during pre-launch planning.
               </p>
@@ -665,37 +793,87 @@ export const EmployeeDossierPanel: React.FC<Props> = ({
       )}
 
       {activeTab === 'lessons' && (
-        <div className="cc-dossier-section">
-          <span className="cc-dossier-label">Living Lessons &amp; Compliance Notes</span>
-          {alertLessons.length === 0 ? (
-            <p style={{ margin: 0, fontSize: '0.82rem', color: 'var(--ink-muted)', lineHeight: 1.55 }}>
-              No active correction lessons yet for {employee.callsign}. When Jev-01 flags a revision or you share feedback, HR-01 distills approved lessons here so the team compounds over time.
-            </p>
-          ) : (
-            <div style={{ display: 'grid', gap: 8 }}>
-              {alertLessons.map((item) => (
-                <div
-                  key={item.id}
-                  style={{
-                    padding: '10px 12px',
-                    borderRadius: 12,
-                    background: 'color-mix(in srgb, #E11D48 9%, transparent)',
-                    outline: '1px dashed #E11D48',
-                    display: 'grid',
-                    gap: 3,
-                  }}
-                >
-                  <span className="cc-mono-value" style={{ fontSize: '0.72rem', fontWeight: 600, color: '#E11D48' }}>
-                    {item.kind.toUpperCase()} · {item.timestamp}
-                  </span>
-                  <span style={{ fontSize: '0.81rem', color: 'var(--ink-strong)', lineHeight: 1.45 }}>
-                    {item.label}
-                  </span>
-                </div>
-              ))}
+        <>
+          {pendingProposals.length > 0 && (
+            <div className="cc-dossier-section">
+              <span className="cc-dossier-label">HR-01 Pending Upgrade Proposals ({pendingProposals.length})</span>
+              <div style={{ display: 'grid', gap: 10 }}>
+                {pendingProposals.map((prop) => (
+                  <div
+                    key={prop.id}
+                    style={{
+                      padding: '12px 14px',
+                      borderRadius: 14,
+                      background: 'var(--surface-subtle)',
+                      display: 'grid',
+                      gap: 8,
+                    }}
+                  >
+                    <strong style={{ fontSize: '0.84rem', color: 'var(--ink-strong)' }}>{prop.title}</strong>
+                    <div style={{ display: 'grid', gap: 4 }}>
+                      {prop.bullets.map((b, bi) => (
+                        <div key={bi} style={{ fontSize: '0.79rem', color: 'var(--ink-muted)', lineHeight: 1.45 }}>
+                          {b}
+                        </div>
+                      ))}
+                    </div>
+                    <div style={{ display: 'flex', gap: 8 }}>
+                      <button
+                        type="button"
+                        className="cc-btn cc-btn-primary cc-action-compact"
+                        disabled={busy}
+                        onClick={() => void handleDecideProposal(prop.id, true)}
+                      >
+                        <Check size={12} aria-hidden="true" />
+                        <span>Approve</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="cc-btn cc-action-compact"
+                        disabled={busy}
+                        onClick={() => void handleDecideProposal(prop.id, false)}
+                      >
+                        <span>Dismiss</span>
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
             </div>
           )}
-        </div>
+
+          <div className="cc-dossier-section">
+            <span className="cc-dossier-label">Living Lessons &amp; Compliance Notes</span>
+            {alertLessons.length === 0 ? (
+              <p style={{ margin: 0, fontSize: '0.82rem', color: 'var(--ink-muted)', lineHeight: 1.55 }}>
+                No active correction lessons yet for {employee.callsign}. Call them into the Private Meeting Room or let Jev-01 flag revisions so HR-01 distills approved lessons here.
+              </p>
+            ) : (
+              <div style={{ display: 'grid', gap: 8 }}>
+                {alertLessons.map((item) => (
+                  <div
+                    key={item.id}
+                    style={{
+                      padding: '10px 12px',
+                      borderRadius: 12,
+                      background: 'color-mix(in srgb, #E11D48 9%, transparent)',
+                      outline: '1px dashed #E11D48',
+                      display: 'grid',
+                      gap: 3,
+                    }}
+                  >
+                    <span className="cc-mono-value" style={{ fontSize: '0.72rem', fontWeight: 600, color: '#E11D48' }}>
+                      {item.kind.toUpperCase()} · {item.timestamp}
+                    </span>
+                    <span style={{ fontSize: '0.81rem', color: 'var(--ink-strong)', lineHeight: 1.45 }}>
+                      {item.label}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </>
       )}
     </aside>
   );

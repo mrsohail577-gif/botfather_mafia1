@@ -47,6 +47,7 @@ interface Props {
   onBudgetUpdate?: (budget: BudgetSummary) => void;
   onOpenAgentsPopup: () => void;
   onExpandCompanyMap?: (focusEmployeeId?: string) => void;
+  onOpenMeetingRoom?: (employeeId?: string) => void;
 }
 
 const TOOL_CATALOG = [
@@ -79,6 +80,7 @@ export const ChatView: React.FC<Props> = ({
   onBudgetUpdate,
   onOpenAgentsPopup,
   onExpandCompanyMap,
+  onOpenMeetingRoom,
 }) => {
   const activeSession = sessions.find((s) => s.id === activeSessionId) || sessions[0];
 
@@ -543,9 +545,9 @@ export const ChatView: React.FC<Props> = ({
             <button
               type="button"
               className="btn-3d btn-3d-pine"
-              onClick={() => setVoiceOpen(true)}
+              onClick={() => (onOpenMeetingRoom ? onOpenMeetingRoom(socketId || 'ceo') : setVoiceOpen(true))}
             >
-              <Mic size={16} /> Speak &amp; Listen
+              <Mic size={16} /> Private Meeting Room
             </button>
             <button
               type="button"
@@ -568,7 +570,19 @@ export const ChatView: React.FC<Props> = ({
                 {m.role === 'assistant' && (
                   <div className="bubble-caption">
                     <span>{m.model || 'Botfather Orchestrator'}</span>
-                    {lastJev && (
+                    {m.complianceBreach && (
+                      <span
+                        className="bubble-jev-pill"
+                        style={{
+                          background: 'color-mix(in srgb, #E11D48 16%, transparent)',
+                          color: '#E11D48',
+                          borderColor: '#E11D48',
+                        }}
+                      >
+                        JEV BREACH LOCKDOWN
+                      </span>
+                    )}
+                    {lastJev && !m.complianceBreach && (
                       <span className="bubble-jev-pill">
                         Jev {lastJev.verdict}
                         {typeof lastJev.score === 'number' ? ` · ${lastJev.score}/10` : ''}
@@ -579,6 +593,35 @@ export const ChatView: React.FC<Props> = ({
                 )}
 
                 <div className="bubble-text">{m.content}</div>
+
+                {m.role === 'assistant' && m.delegation && m.delegation.rooms?.length > 0 && (
+                  <details className="studio-drawer">
+                    <summary>
+                      CEO Delegation Map ({m.delegation.rooms.length} room{m.delegation.rooms.length > 1 ? 's' : ''} · {m.delegation.waveCount} wave{m.delegation.waveCount > 1 ? 's' : ''})
+                    </summary>
+                    <div style={{ display: 'grid', gap: 8, marginTop: 8 }}>
+                      <div style={{ fontSize: '0.82rem', color: 'var(--ink-muted)' }}>{m.delegation.planSummary}</div>
+                      {m.delegation.rooms.map((rm) => (
+                        <div
+                          key={`${rm.id}-${rm.subtask.slice(0, 12)}`}
+                          style={{
+                            padding: '8px 10px',
+                            borderRadius: 10,
+                            background: 'var(--surface-subtle)',
+                            fontSize: '0.8rem',
+                            display: 'grid',
+                            gap: 2,
+                          }}
+                        >
+                          <strong style={{ color: 'var(--ink-strong)' }}>
+                            {rm.callsign} ({rm.roomId}) · {rm.model} · {rm.ok ? 'Done' : 'Issue'}
+                          </strong>
+                          <span style={{ color: 'var(--ink-muted)' }}>{rm.subtask}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </details>
+                )}
 
                 {m.role === 'assistant' && m.reasoning && (
                   <details className="studio-drawer">
@@ -623,11 +666,38 @@ export const ChatView: React.FC<Props> = ({
             );
           })}
 
-          {pending && (
+          {pending && pending.tool === 'ceo_dispatch_plan' && pending.prelaunchBrief ? (
+            <div className="card-3d-pine" style={{ display: 'grid', gap: 12 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10, fontFamily: 'var(--font-display)', fontWeight: 700, fontSize: '1.02rem', color: '#FFFFFF' }}>
+                  <ShieldAlert size={20} color="#ECA03D" />
+                  {pending.prelaunchBrief.title}
+                </div>
+                <span style={{ fontFamily: 'var(--font-mono)', fontSize: '0.78rem', color: '#FDE68A' }}>
+                  {pending.prelaunchBrief.costBand}
+                </span>
+              </div>
+              <div style={{ display: 'grid', gap: 6 }}>
+                {pending.prelaunchBrief.bullets.map((b, bi) => (
+                  <div key={bi} style={{ fontSize: '0.88rem', color: '#F3F4F6', lineHeight: 1.5 }}>
+                    {b}
+                  </div>
+                ))}
+              </div>
+              <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+                <button type="button" className="btn-3d btn-3d-orange" disabled={busy} onClick={() => handleApproval(true)}>
+                  <Check size={16} /> Approve &amp; Dispatch Team
+                </button>
+                <button type="button" className="btn-3d btn-3d-on-pine" disabled={busy} onClick={() => handleApproval(false)}>
+                  <X size={16} /> Hold &amp; Discuss Points
+                </button>
+              </div>
+            </div>
+          ) : pending ? (
             <div className="card-3d-pine" style={{ display: 'grid', gap: 12 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 10, fontFamily: 'var(--font-display)', fontWeight: 700, fontSize: '1.02rem', color: '#FFFFFF' }}>
                 <ShieldAlert size={20} color="#ECA03D" />
-                Approve Action — {pending.tool} (Step {pending.step})
+                Approve Action — {pending.callsign ? `${pending.callsign} · ` : ''}{pending.tool} (Step {pending.step})
               </div>
               <pre className="studio-pre" style={{ background: 'rgba(0,0,0,0.28)', color: '#FFFFFF' }}>
                 {JSON.stringify(pending.args, null, 2)}
@@ -641,7 +711,7 @@ export const ChatView: React.FC<Props> = ({
                 </button>
               </div>
             </div>
-          )}
+          ) : null}
 
           {busy && (
             <div className="bubble-ai" style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
@@ -651,7 +721,7 @@ export const ChatView: React.FC<Props> = ({
                   Orchestrating live agents...
                 </strong>
                 <div style={{ fontSize: '0.85rem', color: 'var(--ink-muted)', marginTop: 2 }}>
-                  Hover or tap Live Agents on the right to inspect thinking or steer in real time.
+                  Open HQ Map or Live Agents to watch rooms communicate in real time.
                 </div>
               </div>
             </div>
@@ -661,7 +731,7 @@ export const ChatView: React.FC<Props> = ({
         </div>
       )}
 
-      {/* Floating Tactile 3D Chat Composer + Voice Orb Trigger */}
+      {/* Floating Tactile 3D Chat Composer + Private Meeting Room Voice Trigger */}
       <div className="bm-composer-dock">
         <form className="bm-composer" onSubmit={handleSend}>
           <div className="bm-composer-row">
@@ -674,16 +744,16 @@ export const ChatView: React.FC<Props> = ({
                   void handleSend();
                 }
               }}
-              placeholder="Talk to Botfather Mafia, assign a mission, or ask what the agents are doing..."
+              placeholder="Talk to Botfather Mafia, type /team <goal> for multi-room brief, or tap the mic for Private Meeting Room..."
               disabled={busy || Boolean(pending)}
               rows={1}
             />
             <button
               type="button"
               className="bm-voice-fab"
-              onClick={() => setVoiceOpen(true)}
-              aria-label="Open Speak and Listen Mode"
-              title="Speak & Listen"
+              onClick={() => (onOpenMeetingRoom ? onOpenMeetingRoom(socketId || 'ceo') : setVoiceOpen(true))}
+              aria-label="Open Private Meeting Room Voice Studio"
+              title="Private Meeting Room (100% Free Voice)"
             >
               <Mic size={19} />
             </button>
@@ -717,9 +787,9 @@ export const ChatView: React.FC<Props> = ({
               <button
                 type="button"
                 className="bm-quick-link"
-                onClick={() => setVoiceOpen(true)}
+                onClick={() => (onOpenMeetingRoom ? onOpenMeetingRoom(socketId || 'ceo') : setVoiceOpen(true))}
               >
-                Speak &amp; Listen
+                Meeting Room
               </button>
             </div>
             <span style={{ fontSize: '0.76rem', color: 'var(--ink-soft)', fontWeight: 600 }}>
@@ -735,7 +805,7 @@ export const ChatView: React.FC<Props> = ({
         chatError={error}
         lastAssistantReply={[...messages].reverse().find((m) => m.role === 'assistant')?.content || ''}
         onClose={() => setVoiceOpen(false)}
-        onSubmitVoicePrompt={(text) => executePromptText(text, 'voice')}
+        onSubmitVoicePrompt={(text) => executePromptText(text, socketId || 'ceo')}
       />
     </div>
   );

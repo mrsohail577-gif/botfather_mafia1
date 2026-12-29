@@ -43,6 +43,32 @@ export interface JevAuditRecord {
   ok?: boolean;
 }
 
+export interface DelegationRoomSummary {
+  id: string;
+  callsign: string;
+  roomId: string;
+  model: string;
+  ok: boolean;
+  subtask: string;
+}
+
+export interface DelegationSummary {
+  mode: 'single' | 'multi' | string;
+  planSummary: string;
+  waveCount: number;
+  rooms: DelegationRoomSummary[];
+}
+
+export interface PrelaunchBrief {
+  title: string;
+  bullets: string[];
+  costBand: string;
+  model: string;
+  rooms: string[];
+  waveCount: number;
+  overWarning?: boolean;
+}
+
 export interface ChatMessage {
   role: 'user' | 'assistant';
   content: string;
@@ -51,6 +77,10 @@ export interface ChatMessage {
   reasoning?: string;
   trace?: AgentStep[];
   jev_audits?: JevAuditRecord[];
+  delegation?: DelegationSummary;
+  stoppedReason?: string;
+  complianceBreach?: boolean;
+  budgetNotes?: string[];
 }
 
 export interface ChatSession {
@@ -88,6 +118,9 @@ export interface PendingApproval {
   args: Record<string, unknown>;
   step: number;
   model: string;
+  socketId?: string;
+  callsign?: string;
+  prelaunchBrief?: PrelaunchBrief | null;
 }
 
 export interface CloneStats {
@@ -173,6 +206,28 @@ export interface HighwayPacket {
   timestamp: string;
 }
 
+export interface MeetingTurn {
+  speaker: string;
+  callsign: string;
+  text: string;
+  hrNote?: string;
+  timestamp: string;
+}
+
+export interface MeetingRoomState {
+  active: boolean;
+  id: string;
+  targetAgentId: string;
+  targetCallsign: string;
+  targetName: string;
+  targetRole?: string;
+  includeHr: boolean;
+  includeCeo: boolean;
+  reason?: string;
+  startedAt: string;
+  transcript: MeetingTurn[];
+}
+
 export interface CompanyMapSnapshot {
   rooms: CompanyRoom[];
   employees: CompanyEmployee[];
@@ -181,6 +236,7 @@ export interface CompanyMapSnapshot {
   packets: HighwayPacket[];
   greenCount: number;
   redCount: number;
+  meetingRoom?: MeetingRoomState | null;
 }
 
 export interface LiveAgentSnapshot {
@@ -197,7 +253,7 @@ export interface ModelSocket {
   roomId?: string;
   reportsTo?: string;
   targetGoal?: string;
-  category: 'planning' | 'coding' | 'research' | 'strategy' | 'voice' | 'judge' | 'custom' | string;
+  category: 'planning' | 'coding' | 'research' | 'strategy' | 'voice' | 'hr' | 'judge' | 'custom' | string;
   role: string;
   model: string;
   mindset: string;
@@ -229,15 +285,61 @@ export interface MissionRecord {
 
 export interface PersonalMemory {
   id: string;
-  kind: 'standing_order' | 'preference' | 'fact' | 'project' | 'episodic' | string;
+  kind: 'standing_order' | 'preference' | 'fact' | 'project' | 'episodic' | 'lesson' | string;
   title: string;
   content: string;
   tags: string[];
   importance: number;
   active: boolean;
   source?: string;
+  scope?: string;
+  reviewStatus?: 'approved' | 'pending' | string;
+  expiresAt?: string;
   createdAt?: string;
   updatedAt?: string;
+}
+
+export interface UpgradeProposal {
+  id: string;
+  targetId: string;
+  targetName: string;
+  kind: string;
+  title: string;
+  bullets: string[];
+  requiresFounderApproval: boolean;
+  status: 'pending' | 'approved' | 'dismissed' | string;
+  skillDraft?: Record<string, unknown> | null;
+  createdAt?: string;
+}
+
+export interface EmployeeHealthScorecard {
+  employeeId: string;
+  status: 'healthy' | 'coaching_needed' | 'breach' | 'paused' | string;
+  jevPassRate: number;
+  auditsCount: number;
+  breachCount: number;
+  redPackets: number;
+  greenPackets: number;
+  avgCallUsd: number;
+}
+
+export interface AgentOsSkillDoc {
+  id: string;
+  name: string;
+  role: string;
+  version: string;
+  purpose: string;
+  triggers: string[];
+  body: string;
+  path: string;
+}
+
+export interface AgentOsPayload {
+  summary: { counts: Record<string, number>; roles: Record<string, unknown[]> };
+  skills: AgentOsSkillDoc[];
+  healthScorecards: Record<string, EmployeeHealthScorecard>;
+  upgradeProposals: UpgradeProposal[];
+  meetingRoom?: MeetingRoomState | null;
 }
 
 export interface AutomationRule {
@@ -306,6 +408,8 @@ export interface GoalStep {
   error?: string;
   model?: string;
   attempts?: number;
+  replanned?: boolean;
+  replanNote?: string;
   updatedAt?: string;
 }
 
@@ -323,7 +427,7 @@ export interface AgentGoal {
   enhancerModel?: string;
   coderModel?: string;
   estimatedCostUsd?: number;
-  status: 'planned' | 'awaiting_blueprint' | 'running' | 'paused_error' | 'completed' | string;
+  status: 'planned' | 'awaiting_blueprint' | 'running' | 'paused_error' | 'paused_budget' | 'completed' | string;
   steps: GoalStep[];
   finalOutput?: string;
   jevAudits?: JevAuditRecord[];
@@ -402,6 +506,8 @@ export interface BootstrapData {
   mcpServers?: McpServer[];
   goals?: AgentGoal[];
   skillDrafts?: SkillDraft[];
+  upgradeProposals?: UpgradeProposal[];
+  meetingRoom?: MeetingRoomState | null;
   budget?: BudgetSummary;
   liveAgents?: LiveAgentSnapshot;
   latestMission?: MissionRecord | null;
