@@ -1,9 +1,55 @@
 export class ApiError extends Error {
   status: number;
-  constructor(status: number, message: string) {
+  rawDetail?: unknown;
+  constructor(status: number, message: string, rawDetail?: unknown) {
     super(message);
+    this.name = 'ApiError';
     this.status = status;
+    this.rawDetail = rawDetail;
   }
+}
+
+function formatErrorDetail(detail: unknown): string {
+  if (typeof detail === 'string') return detail.trim();
+  if (Array.isArray(detail)) {
+    const parts = detail
+      .map((item) => {
+        if (typeof item === 'string') return item.trim();
+        if (item && typeof item === 'object') {
+          const rec = item as { loc?: unknown; msg?: unknown; message?: unknown };
+          const msg =
+            typeof rec.msg === 'string'
+              ? rec.msg.trim()
+              : typeof rec.message === 'string'
+                ? rec.message.trim()
+                : '';
+          if (msg) {
+            const locParts = Array.isArray(rec.loc)
+              ? rec.loc.filter((seg) => seg !== 'body').map(String)
+              : [];
+            return locParts.length ? `${locParts.join('.')}: ${msg}` : msg;
+          }
+        }
+        try {
+          return JSON.stringify(item);
+        } catch {
+          return '';
+        }
+      })
+      .filter(Boolean);
+    return parts.join('; ');
+  }
+  if (detail && typeof detail === 'object') {
+    const rec = detail as { msg?: unknown; message?: unknown };
+    if (typeof rec.message === 'string' && rec.message.trim()) return rec.message.trim();
+    if (typeof rec.msg === 'string' && rec.msg.trim()) return rec.msg.trim();
+    try {
+      return JSON.stringify(detail);
+    } catch {
+      return '';
+    }
+  }
+  return '';
 }
 
 export async function apiFetch<T>(
@@ -20,13 +66,18 @@ export async function apiFetch<T>(
   const resp = await fetch(path, { ...options, headers });
   if (!resp.ok) {
     let detail = `Request failed (${resp.status})`;
+    let rawDetail: unknown;
     try {
       const data = await resp.json();
-      if (data?.detail) detail = String(data.detail);
+      if (data?.detail !== undefined && data?.detail !== null) {
+        rawDetail = data.detail;
+        const formatted = formatErrorDetail(data.detail);
+        if (formatted) detail = formatted;
+      }
     } catch {
       // ignore non-json errors
     }
-    throw new ApiError(resp.status, detail);
+    throw new ApiError(resp.status, detail, rawDetail);
   }
   return (await resp.json()) as T;
 }

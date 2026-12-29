@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { onAuthStateChanged, type Auth, type User } from 'firebase/auth';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { onAuthStateChanged, onIdTokenChanged, type Auth, type User } from 'firebase/auth';
 import {
   Activity,
   Brain,
@@ -12,8 +12,15 @@ import {
   Sun,
 } from 'lucide-react';
 import { ApiError, apiFetch } from './lib/api';
-import { initFirebaseAuth, signOutUser } from './lib/firebase';
-import type { BootstrapData, LiveAgentSnapshot, NavTab, ThemeMode } from './types';
+import { initFirebaseAuth, signInWithGooglePopup, signOutUser } from './lib/firebase';
+import type {
+  BootstrapData,
+  BudgetSummary,
+  ChatSession,
+  LiveAgentSnapshot,
+  NavTab,
+  ThemeMode,
+} from './types';
 import { BrainHubView } from './components/BrainHubView';
 import { BrandLogo } from './components/BrandLogo';
 import { ChatView } from './components/ChatView';
@@ -23,6 +30,8 @@ import { LiveInspectorDrawer } from './components/LiveInspectorDrawer';
 import { MissionsHubView } from './components/MissionsHubView';
 import { PrivateMeetingRoomModal } from './components/PrivateMeetingRoomModal';
 import { VaultHubView } from './components/VaultHubView';
+
+type VaultSection = 'budget' | 'keys' | 'jev' | 'secrets' | 'clone';
 
 const NAV_ITEMS: Array<{
   id: NavTab;
@@ -76,15 +85,14 @@ const DEFAULT_LIVE: LiveAgentSnapshot = {
 };
 
 function getInitialTheme(): ThemeMode {
-  if (typeof window === 'undefined') return 'light';
+  if (typeof window === 'undefined') return 'dark';
   try {
     const saved = localStorage.getItem('bm_theme');
     if (saved === 'light' || saved === 'dark') return saved;
   } catch {
     // ignore
   }
-  const sysDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
-  return sysDark ? 'dark' : 'light';
+  return 'dark';
 }
 
 export const App: React.FC = () => {
@@ -98,7 +106,7 @@ export const App: React.FC = () => {
   const [data, setData] = useState<BootstrapData | null>(null);
   const [showLanding, setShowLanding] = useState(false);
   const [tab, setTab] = useState<NavTab>('command');
-  const [vaultSection, setVaultSection] = useState<'budget' | 'keys' | 'jev' | 'secrets' | 'clone'>('budget');
+  const [vaultSection, setVaultSection] = useState<VaultSection>('budget');
   const [activeSessionId, setActiveSessionId] = useState('');
   const [jumpSkillId, setJumpSkillId] = useState('');
   const [jumpSocketId, setJumpSocketId] = useState('');
@@ -108,43 +116,82 @@ export const App: React.FC = () => {
   const [focusedEmployeeId, setFocusedEmployeeId] = useState<string>('ceo');
   const [meetingRoomOpen, setMeetingRoomOpen] = useState(false);
   const [meetingTargetId, setMeetingTargetId] = useState<string>('ceo');
+  const [chatBusy, setChatBusy] = useState(false);
 
-  const openCompanyFloorplan = (empId?: string) => {
+  const bootstrappedUidRef = useRef<string>('');
+  const lastBudgetRefreshRef = useRef<number>(0);
+
+  const isSignedIn = Boolean(fbUser && data && idToken);
+  const isCommandActive = isSignedIn && !showLanding && tab === 'command';
+
+  const openCompanyFloorplan = useCallback((empId?: string) => {
     if (empId) setFocusedEmployeeId(empId);
     setInspectorOpen(false);
     setMeetingRoomOpen(false);
     setHqMapOpen(true);
-  };
+  }, []);
 
-  const openMeetingRoom = (empId = 'ceo') => {
+  const openMeetingRoom = useCallback((empId = 'ceo') => {
     setMeetingTargetId(empId || 'ceo');
     setInspectorOpen(false);
     setHqMapOpen(false);
     setMeetingRoomOpen(true);
-  };
+  }, []);
 
-  // Sync theme to document root & follow system changes if user hasn't manually overridden
+  const openVault = useCallback((section: VaultSection = 'budget') => {
+    setVaultSection(section);
+    setTab('vault');
+    setInspectorOpen(false);
+  }, []);
+
+  // Sync theme to document root
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
   }, [theme]);
 
+  // Gate Command CSS token isolation strictly on active signed-in Command screen
   useEffect(() => {
-    if (!window.matchMedia) return;
-    const mq = window.matchMedia('(prefers-color-scheme: dark)');
-    const onChange = (ev: MediaQueryListEvent) => {
-      try {
-        if (!localStorage.getItem('bm_theme')) {
-          setTheme(ev.matches ? 'dark' : 'light');
-        }
-      } catch {
-        setTheme(ev.matches ? 'dark' : 'light');
-      }
+    if (isCommandActive) {
+      document.documentElement.dataset.view = 'command';
+    } else {
+      delete document.documentElement.dataset.view;
+    }
+    return () => {
+      delete document.documentElement.dataset.view;
     };
-    mq.addEventListener('change', onChange);
-    return () => mq.removeEventListener('change', onChange);
-  }, []);
+  }, [isCommandActive]);
 
-  const toggleTheme = () => {
+  // Sync mobile browser status-bar theme-color to active view & theme
+  useEffect(() => {
+    const color = isCommandActive
+      ? theme === 'dark'
+        ? '#15201D'
+        : '#F5F4EE'
+      : isSignedIn && !showLanding
+        ? theme === 'dark'
+          ? '#09090B'
+          : '#FAFAF8'
+        : theme === 'dark'
+          ? '#0A0A0B'
+          : '#FFFFFF';
+
+    const metas = Array.from(document.querySelectorAll('meta[name="theme-color"]'));
+    if (metas.length === 0) {
+      const meta = document.createElement('meta');
+      meta.name = 'theme-color';
+      meta.content = color;
+      document.head.appendChild(meta);
+    } else {
+      const primary = metas[0] as HTMLMetaElement;
+      primary.removeAttribute('media');
+      primary.content = color;
+      for (let i = 1; i < metas.length; i += 1) {
+        metas[i].remove();
+      }
+    }
+  }, [isCommandActive, isSignedIn, showLanding, theme]);
+
+  const toggleTheme = useCallback(() => {
     setTheme((prev) => {
       const next: ThemeMode = prev === 'dark' ? 'light' : 'dark';
       try {
@@ -154,10 +201,11 @@ export const App: React.FC = () => {
       }
       return next;
     });
-  };
+  }, []);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
       if (e.key === 'Escape') {
         if (meetingRoomOpen) setMeetingRoomOpen(false);
         else if (hqMapOpen) setHqMapOpen(false);
@@ -169,9 +217,9 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [meetingRoomOpen, hqMapOpen, inspectorOpen, tab]);
 
-  // Visibility-aware 2.5s live highway sync ONLY while HQ Map is open or agents are actively running
+  // Consolidated visibility-aware live agent sync (1.2s while Command busy, 2.5s while active/map open)
   useEffect(() => {
-    if (!idToken || (!hqMapOpen && liveAgents.activeCount === 0)) return;
+    if (!idToken || (!chatBusy && !hqMapOpen && liveAgents.activeCount === 0)) return;
     let cancelled = false;
     const tick = async () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
@@ -182,26 +230,40 @@ export const App: React.FC = () => {
         // keep last snapshot cleanly
       }
     };
-    if (hqMapOpen) {
+    if (chatBusy || hqMapOpen) {
       void tick();
     }
+    const intervalMs = chatBusy ? 1200 : 2500;
     const timer = window.setInterval(() => {
       void tick();
-    }, 2500);
+    }, intervalMs);
+    const onVis = () => {
+      if (document.visibilityState === 'visible') void tick();
+    };
+    document.addEventListener('visibilitychange', onVis);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVis);
     };
-  }, [idToken, hqMapOpen, liveAgents.activeCount]);
+  }, [idToken, chatBusy, hqMapOpen, liveAgents.activeCount]);
 
   useEffect(() => {
-    let unsub: (() => void) | null = null;
+    let cancelled = false;
+    let unsubAuth: (() => void) | null = null;
+    let unsubToken: (() => void) | null = null;
+
     initFirebaseAuth()
       .then((a) => {
+        if (cancelled) return;
         setAuth(a);
-        unsub = onAuthStateChanged(a, async (user) => {
+
+        unsubAuth = onAuthStateChanged(a, async (user) => {
+          if (cancelled) return;
           setFbUser(user);
           if (!user) {
+            bootstrappedUidRef.current = '';
+            setChatBusy(false);
             setIdToken('');
             setData(null);
             setShowLanding(false);
@@ -212,12 +274,16 @@ export const App: React.FC = () => {
           try {
             const tok = await user.getIdToken();
             const boot = await apiFetch<BootstrapData>('/api/bootstrap', tok);
+            if (cancelled) return;
+            bootstrappedUidRef.current = user.uid;
             setIdToken(tok);
             setData(boot);
             setActiveSessionId(boot.sessions[0]?.id || '');
             if (boot.liveAgents) setLiveAgents(boot.liveAgents);
             setAuthError('');
           } catch (err: unknown) {
+            if (cancelled) return;
+            bootstrappedUidRef.current = '';
             const msg = (err as Error).message || 'Unable to verify access.';
             setAuthError(msg);
             setData(null);
@@ -225,46 +291,131 @@ export const App: React.FC = () => {
               await signOutUser(a);
             }
           } finally {
-            setAuthLoading(false);
+            if (!cancelled) setAuthLoading(false);
+          }
+        });
+
+        unsubToken = onIdTokenChanged(a, async (user) => {
+          if (cancelled || !user) return;
+          if (bootstrappedUidRef.current !== user.uid) return;
+          try {
+            const fresh = await user.getIdToken();
+            if (!cancelled && fresh) {
+              setIdToken((prev) => (prev === fresh ? prev : fresh));
+            }
+          } catch {
+            // keep existing token; 401 handler offers Sign in again
           }
         });
       })
       .catch((err: unknown) => {
+        if (cancelled) return;
         setAuthError((err as Error).message || 'Authentication setup failed.');
         setAuthLoading(false);
       });
 
     return () => {
-      if (unsub) unsub();
+      cancelled = true;
+      if (unsubAuth) unsubAuth();
+      if (unsubToken) unsubToken();
     };
   }, []);
 
-  const handleSignOut = async () => {
+  const handleSignOut = useCallback(async () => {
     if (!auth) return;
+    bootstrappedUidRef.current = '';
+    setChatBusy(false);
     await signOutUser(auth);
     setData(null);
     setIdToken('');
     setShowLanding(false);
-  };
+  }, [auth]);
 
-  const handleControlAgent = async (
-    agentId: string,
-    action: 'pause' | 'resume' | 'steer',
-    note = ''
-  ) => {
-    if (!idToken) return;
-    try {
-      const snap = await apiFetch<LiveAgentSnapshot>(`/api/agents/${agentId}/control`, idToken, {
-        method: 'POST',
-        body: JSON.stringify({ action, note }),
-      });
-      setLiveAgents(snap);
-    } catch {
-      // keep existing live view
+  const handleReauthenticate = useCallback(async (): Promise<string | null> => {
+    if (!auth) return null;
+    const current = auth.currentUser || fbUser;
+    if (current) {
+      try {
+        const fresh = await current.getIdToken(true);
+        if (fresh) {
+          setIdToken(fresh);
+          return fresh;
+        }
+      } catch {
+        // fall through to Google popup
+      }
     }
-  };
+    try {
+      const signedInUser = await signInWithGooglePopup(auth);
+      const fresh = await signedInUser.getIdToken(true);
+      if (fresh) {
+        bootstrappedUidRef.current = signedInUser.uid;
+        setFbUser(signedInUser);
+        setIdToken(fresh);
+        return fresh;
+      }
+      return null;
+    } catch (err: unknown) {
+      setAuthError((err as Error).message || 'Unable to sign in again.');
+      return null;
+    }
+  }, [auth, fbUser]);
 
-  const isSignedIn = Boolean(fbUser && data && idToken);
+  const handleUpsertSession = useCallback((updated: ChatSession) => {
+    setData((prev) =>
+      prev
+        ? {
+            ...prev,
+            sessions: [updated, ...prev.sessions.filter((s) => s.id !== updated.id)],
+          }
+        : prev
+    );
+  }, []);
+
+  const refreshBudget = useCallback(async () => {
+    if (!idToken) return;
+    lastBudgetRefreshRef.current = Date.now();
+    try {
+      const nextBudget = await apiFetch<BudgetSummary>('/api/budget', idToken);
+      setData((prev) => (prev ? { ...prev, budget: nextBudget } : prev));
+    } catch {
+      // preserve existing budget state cleanly
+    }
+  }, [idToken]);
+
+  useEffect(() => {
+    if (!isSignedIn) return;
+    const maybeRefresh = () => {
+      if (Date.now() - lastBudgetRefreshRef.current < 15000) return;
+      void refreshBudget();
+    };
+    const onFocus = () => maybeRefresh();
+    const onVis = () => {
+      if (document.visibilityState === 'visible') maybeRefresh();
+    };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVis);
+    };
+  }, [isSignedIn, refreshBudget]);
+
+  const handleControlAgent = useCallback(
+    async (agentId: string, action: 'pause' | 'resume' | 'steer', note = '') => {
+      if (!idToken) return;
+      try {
+        const snap = await apiFetch<LiveAgentSnapshot>(`/api/agents/${agentId}/control`, idToken, {
+          method: 'POST',
+          body: JSON.stringify({ action, note }),
+        });
+        setLiveAgents(snap);
+      } catch {
+        // keep existing live view
+      }
+    },
+    [idToken]
+  );
 
   if (!fbUser || !data || !idToken || showLanding) {
     return (
@@ -289,7 +440,8 @@ export const App: React.FC = () => {
 
   return (
     <div className="bm-shell">
-      {/* Calm 4-Area Hairline Command Bar (Manus · Linear · n8n · Muse) */}
+      {/* Calm 4-Area Hairline Command Bar (non-Command tabs only) */}
+      {tab !== 'command' && (
       <header className="cc-topbar">
         <div className="cc-brand-group">
           <button
@@ -412,17 +564,30 @@ export const App: React.FC = () => {
           </button>
         </div>
       </header>
+      )}
 
       {/* Main Content Stage — 4 Calm Areas */}
-      <main className={`bm-stage ${tab !== 'command' ? 'wide' : ''}`}>
+      <main className={tab === 'command' ? 'cmd-stage' : 'bm-stage wide'}>
         {tab === 'command' && (
           <ChatView
             token={idToken}
+            tab={tab}
+            onSelectTab={(next) => {
+              setTab(next);
+              setInspectorOpen(false);
+            }}
+            theme={theme}
+            onToggleTheme={toggleTheme}
+            userEmail={data.user.email}
+            onSignOut={handleSignOut}
+            onReauthenticate={handleReauthenticate}
             sessions={data.sessions}
             activeSessionId={activeSessionId}
             models={data.models}
             skills={data.skills}
             sockets={data.sockets || []}
+            providers={data.providers}
+            budget={budget}
             liveAgents={liveAgents}
             jevOnline={data.jevOnline}
             jevProviderName={data.jevProviderName}
@@ -431,6 +596,7 @@ export const App: React.FC = () => {
             onConsumeJumpSkill={() => setJumpSkillId('')}
             onConsumeJumpSocket={() => setJumpSocketId('')}
             onSelectSession={setActiveSessionId}
+            onUpsertSession={handleUpsertSession}
             onSessionsChange={(sessions) => setData((prev) => (prev ? { ...prev, sessions } : prev))}
             onAuditsAdded={(auditsAdded, cloneStats) =>
               setData((prev) =>
@@ -447,8 +613,13 @@ export const App: React.FC = () => {
             onBudgetUpdate={(nextBudget) =>
               setData((prev) => (prev ? { ...prev, budget: nextBudget } : prev))
             }
-            onOpenAgentsPopup={() => setInspectorOpen(true)}
-            onExpandCompanyMap={(empId) => openCompanyFloorplan(empId)}
+            onRefreshBudget={refreshBudget}
+            onBusyChange={setChatBusy}
+            onControlAgent={handleControlAgent}
+            legacyModalOpen={meetingRoomOpen || hqMapOpen || inspectorOpen}
+            onOpenVault={openVault}
+            onOpenInspector={() => setInspectorOpen(true)}
+            onOpenCompanyMap={(empId) => openCompanyFloorplan(empId)}
             onOpenMeetingRoom={(empId) => openMeetingRoom(empId || 'ceo')}
           />
         )}
@@ -658,7 +829,8 @@ export const App: React.FC = () => {
         onControlAgent={handleControlAgent}
       />
 
-      {/* Spacious 4-Icon Mobile Bottom Dock */}
+      {/* Spacious 4-Icon Mobile Bottom Dock (non-Command tabs only) */}
+      {tab !== 'command' && (
       <nav className="cc-mobile-dock" aria-label="Mobile navigation">
         {NAV_ITEMS.map((item) => {
           const Icon = item.icon;
@@ -678,6 +850,7 @@ export const App: React.FC = () => {
           );
         })}
       </nav>
+      )}
     </div>
   );
 };
