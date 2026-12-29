@@ -263,7 +263,7 @@ class HQStore:
             "task": (task or "")[:16000],
             "workerModel": (worker_model or "Manual")[:120],
             "output": (output or "")[:32000],
-            "verdict": verdict if verdict in ("PASS", "FAIL", "UNKNOWN") else "UNKNOWN",
+            "verdict": verdict if verdict in ("PASS", "FAIL", "BREACH", "UNKNOWN") else "UNKNOWN",
             "grade": (grade or "—")[:4],
             "notes": (notes or "")[:16000],
             "attempt": int(attempt),
@@ -437,16 +437,30 @@ class HQStore:
         return items[:limit]
 
     def save_memory(self, memory_data: dict[str, Any], *, memory_id: str | None = None) -> dict[str, Any]:
-        from hq.memory import normalize_memory_item
+        from hq.memory import find_duplicate_memory, normalize_memory_item
 
         now = utc_now_iso()
-        doc_id = memory_id or uuid.uuid4().hex
+        merged = dict(memory_data or {})
         existing_created = now
         if memory_id:
             snap = self.db.collection("memories").document(memory_id).get()
             if snap.exists and (snap.to_dict() or {}).get("ownerId") == self.owner_id:
-                existing_created = str((snap.to_dict() or {}).get("createdAt") or now)
-        norm = normalize_memory_item(memory_data)
+                old = snap.to_dict() or {}
+                existing_created = str(old.get("createdAt") or now)
+                for preserve_key in ("scope", "reviewStatus", "expiresAt"):
+                    if preserve_key not in merged and old.get(preserve_key) is not None:
+                        merged[preserve_key] = old[preserve_key]
+
+        norm = normalize_memory_item(merged)
+
+        # Deduplicate new agent/auto writes against existing memories of the same kind
+        if not memory_id and norm.get("source") in ("agent", "episodic_auto", "hr_meeting"):
+            existing_all = self.list_memories(limit=120)
+            dup = find_duplicate_memory(existing_all, norm)
+            if dup is not None:
+                return dup
+
+        doc_id = memory_id or uuid.uuid4().hex
         doc_data = {
             **norm,
             "ownerId": self.owner_id,
@@ -454,6 +468,20 @@ class HQStore:
             "updatedAt": now,
         }
         self.db.collection("memories").document(doc_id).set(doc_data)
+
+        # Keep episodic memories bounded to 20 newest items per owner
+        if norm.get("kind") == "episodic":
+            try:
+                all_mems = self.list_memories(limit=120)
+                episodics = [m for m in all_mems if m.get("kind") == "episodic"]
+                episodics.sort(key=lambda x: str(x.get("updatedAt") or x.get("createdAt") or ""), reverse=True)
+                for stale in episodics[20:]:
+                    sid = str(stale.get("id") or "")
+                    if sid and sid != doc_id:
+                        self.delete_memory(sid)
+            except Exception:
+                pass
+
         return {**doc_data, "id": doc_id}
 
     def delete_memory(self, memory_id: str) -> None:
@@ -797,6 +825,47 @@ class HQStore:
 
     def delete_skill_draft(self, draft_id: str) -> None:
         ref = self.db.collection("skill_drafts").document(draft_id)
+        snap = ref.get()
+        if snap.exists and (snap.to_dict() or {}).get("ownerId") == self.owner_id:
+            ref.delete()
+
+    # ---------- HR-01 & CEO 1-4 Bullet Upgrade Proposals ----------
+
+    def list_upgrade_proposals(self, limit: int = 30) -> list[dict[str, Any]]:
+        query = self.db.collection("upgrade_proposals").where(
+            filter=FieldFilter("ownerId", "==", self.owner_id)
+        )
+        items: list[dict[str, Any]] = []
+        for snap in query.stream():
+            row = snap.to_dict() or {}
+            row["id"] = snap.id
+            items.append(row)
+        items.sort(key=lambda x: str(x.get("createdAt") or ""), reverse=True)
+        return items[:limit]
+
+    def save_upgrade_proposal(self, proposal: dict[str, Any], *, proposal_id: str | None = None) -> dict[str, Any]:
+        now = utc_now_iso()
+        doc_id = proposal_id or str(proposal.get("id") or uuid.uuid4().hex)
+        raw_bullets = proposal.get("bullets") if isinstance(proposal.get("bullets"), list) else []
+        bullets = [str(b).strip()[:240] for b in raw_bullets if str(b).strip()][:4]
+        doc_data = {
+            "ownerId": self.owner_id,
+            "targetId": str(proposal.get("targetId") or "ceo").strip().lower()[:48],
+            "targetName": str(proposal.get("targetName") or "CEO").strip()[:80],
+            "kind": str(proposal.get("kind") or "upgrade").strip()[:32],
+            "title": str(proposal.get("title") or "HR-01 Proposal").strip()[:120],
+            "bullets": bullets,
+            "requiresFounderApproval": bool(proposal.get("requiresFounderApproval", True)),
+            "status": str(proposal.get("status") or "pending")[:24],
+            "skillDraft": proposal.get("skillDraft") if isinstance(proposal.get("skillDraft"), dict) else None,
+            "createdAt": str(proposal.get("createdAt") or now),
+            "updatedAt": now,
+        }
+        self.db.collection("upgrade_proposals").document(doc_id).set(doc_data)
+        return {**doc_data, "id": doc_id}
+
+    def delete_upgrade_proposal(self, proposal_id: str) -> None:
+        ref = self.db.collection("upgrade_proposals").document(proposal_id)
         snap = ref.get()
         if snap.exists and (snap.to_dict() or {}).get("ownerId") == self.owner_id:
             ref.delete()
