@@ -303,6 +303,7 @@ export const ChatView: React.FC<Props> = ({
         auditsAdded?: JevAuditRecord[];
         cloneStats?: CloneStats;
         liveAgents?: LiveAgentSnapshot;
+        budget?: BudgetSummary;
       }>('/api/chat/approve', token, {
         method: 'POST',
         body: JSON.stringify({
@@ -316,6 +317,7 @@ export const ChatView: React.FC<Props> = ({
       });
       updateSessionInList(res.session);
       if (res.liveAgents) onLiveAgentsUpdate(res.liveAgents);
+      if (res.budget && onBudgetUpdate) onBudgetUpdate(res.budget);
 
       if (res.status === 'approval_required' && res.pendingApproval) {
         setPending(res.pendingApproval);
@@ -635,8 +637,8 @@ export const ChatView: React.FC<Props> = ({
                 {m.role === 'assistant' && m.trace && m.trace.length > 0 && (
                   <details className="studio-drawer">
                     <summary>Tool Steps ({m.trace.length})</summary>
-                    {m.trace.map((st) => (
-                      <div key={st.step} style={{ marginTop: 10 }}>
+                    {m.trace.map((st, sIdx) => (
+                      <div key={`${st.step}-${st.tool}-${sIdx}`} style={{ marginTop: 10 }}>
                         <strong style={{ fontSize: '0.82rem', color: 'var(--ink-strong)' }}>
                           Step {st.step} · {st.tool} ({st.ok ? 'Done' : 'Stopped'})
                         </strong>

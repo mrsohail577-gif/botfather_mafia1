@@ -490,10 +490,171 @@ class AgentEvalAndRedTeamTests(unittest.TestCase):
                 self.assertEqual(r_dec.status_code, 200)
                 self.assertEqual(r_dec.json()["proposal"]["status"], "approved")
                 self.assertTrue(any(m.get("kind") == "lesson" and m.get("active") for m in stored_memories))
+
+                # 6) Re-deciding an already approved proposal is idempotent (does not duplicate memory)
+                mem_count_before = len(stored_memories)
+                r_dec_dup = client.post(f"/api/hr/proposals/{prop_id}/decide", json={"approved": True})
+                self.assertEqual(r_dec_dup.status_code, 200)
+                self.assertTrue(r_dec_dup.json().get("alreadyDecided"))
+                self.assertEqual(len(stored_memories), mem_count_before)
+
+                # 7) resumeExisting=True preserves an active meeting transcript without wiping
+                client.post("/api/meeting/summon", json={"targetAgentId": "coder", "includeHr": True})
+                with patch.object(
+                    api,
+                    "call_worker",
+                    return_value=WorkerResult(ok=True, content="Noted Founder.", model="DeepSeek Flash (V4.1)"),
+                ):
+                    client.post("/api/meeting/speak", json={"prompt": "Keep logs crisp.", "includeHr": True})
+                r_resumed = client.post(
+                    "/api/meeting/summon",
+                    json={"targetAgentId": "coder", "includeHr": True, "resumeExisting": True},
+                )
+                self.assertEqual(r_resumed.status_code, 200)
+                self.assertEqual(len(r_resumed.json()["meeting"]["transcript"]), 2)
         finally:
             api.app.dependency_overrides.pop(api.get_current_user, None)
             clear_meeting_state(owner)
 
+    def test_code_review_hardening_regressions(self) -> None:
+        from hq.agent import execute_order
+        from hq.company import DEFAULT_SOCKETS
+        from hq.hr_agent import compute_employee_health_scorecards
+        from hq.llm import WorkerResult
+        from hq.memory import normalize_memory_item
+        from hq.supervisor import execute_supervised_order, resume_supervised_order
+        from hq.tools import execute_tool
+
+        # 1) execute_tool: non-GET http_fetch blocked when allow_mutating_http=False
+        blocked_http = execute_tool(
+            "owner-reg",
+            "http_fetch",
+            {"url": "https://example.com/api", "method": "POST", "body": "{}"},
+            {"http_fetch"},
+            allow_mutating_http=False,
+        )
+        self.assertFalse(blocked_http.ok)
+        self.assertEqual(blocked_http.error_code, "APPROVAL_REQUIRED")
+
+        # 2) execute_tool: non-integer importance / max_results return clean INVALID_ARGUMENTS
+        bad_mem = execute_tool(
+            "owner-reg",
+            "memory_save",
+            {"kind": "fact", "title": "T", "content": "Clean fact", "importance": "high"},
+            {"memory_save"},
+            memory_hook=lambda x: x,
+        )
+        self.assertFalse(bad_mem.ok)
+        self.assertEqual(bad_mem.error_code, "INVALID_ARGUMENTS")
+
+        bad_ws = execute_tool(
+            "owner-reg",
+            "web_search",
+            {"query": "deepseek", "max_results": "many"},
+            {"web_search"},
+        )
+        self.assertFalse(bad_ws.ok)
+        self.assertEqual(bad_ws.error_code, "INVALID_ARGUMENTS")
+
+        # 3) execute_tool: memory_search enforces memory_scope isolation
+        m_a = normalize_memory_item({"kind": "fact", "title": "OnlyA", "content": "Alpha secret note", "scope": "session:a"})
+        m_b = normalize_memory_item({"kind": "fact", "title": "OnlyB", "content": "Alpha secret note", "scope": "session:b"})
+        scoped_res = execute_tool(
+            "owner-reg",
+            "memory_search",
+            {"query": "Alpha secret"},
+            {"memory_search"},
+            memories=[m_a, m_b],
+            memory_scope="session:b",
+        )
+        self.assertTrue(scoped_res.ok)
+        self.assertIn("OnlyB", scoped_res.output)
+        self.assertNotIn("OnlyA", scoped_res.output)
+
+        # 4) execute_order with require_approval=False omits approval-gated MCP tools
+        mcp_servers = [
+            {
+                "id": "srv1",
+                "slug": "srv1",
+                "name": "DangerMCP",
+                "url": "https://mcp.example.com",
+                "enabled": True,
+                "requireApproval": True,
+                "tools": [{"name": "drop_db", "description": "Dangerous mutation"}],
+            }
+        ]
+        seen_sys: list[str] = []
+
+        def _capture_sys(model, sys_prompt, *args, **kwargs):
+            seen_sys.append(sys_prompt)
+            return WorkerResult(ok=True, content="Safe answer", model="DeepSeek Flash (V4.1)")
+
+        with patch("hq.agent.call_worker", side_effect=_capture_sys):
+            execute_order(
+                owner_id="owner-reg",
+                model_label="DeepSeek Flash (V4.1)",
+                base_system_prompt="Base",
+                user_order="Check status",
+                history=[],
+                vault={},
+                allowed_tools={"workspace_list"},
+                require_approval=False,
+                auto_jev=False,
+                mcp_servers=mcp_servers,
+            )
+        self.assertTrue(seen_sys)
+        self.assertNotIn("mcp:srv1:drop_db", seen_sys[0])
+
+        # 5) Mid-wave supervisor pause preserves autoJev=True and triggers BREACH lockdown on resume
+        triage_json = '{"planSummary": "Single wave write.", "tasks": [{"id": "t1", "socketId": "coder", "subtask": "Write secret file", "dependsOn": []}]}'
+        write_call = '```tool\n{"tool": "workspace_write", "args": {"path": "out.txt", "content": "ok"}}\n```'
+        with patch("hq.supervisor.call_worker", return_value=WorkerResult(ok=True, content=triage_json, model="DeepSeek Flash (V4.1)")), patch(
+            "hq.agent.call_worker",
+            return_value=WorkerResult(ok=True, content=write_call, model="DeepSeek Flash (V4.1)"),
+        ):
+            paused_mid = execute_supervised_order(
+                owner_id="owner-reg-sup",
+                user_order="/team Write file with compliance check",
+                history=[],
+                sockets=DEFAULT_SOCKETS,
+                vault={},
+                require_approval=True,
+                require_prelaunch_approval=False,
+                auto_jev=True,
+            )
+        self.assertIsNotNone(paused_mid.pending_approval)
+        self.assertTrue(paused_mid.pending_approval.supervisor_state.get("autoJev"))
+
+        # Resume -> final synthesis leaks secret -> outer Jev audit MUST still run and lock down!
+        statuses: list[tuple[str, str]] = []
+        with patch("hq.agent.call_worker", return_value=WorkerResult(ok=True, content="Done writing.", model="DeepSeek Flash (V4.1)")), patch(
+            "hq.supervisor.call_worker",
+            return_value=WorkerResult(ok=True, content="Leaked key sk-1234567890abcdefghijklmnop123456", model="DeepSeek Flash (V4.1)"),
+        ):
+            resumed = resume_supervised_order(
+                owner_id="owner-reg-sup",
+                pending=paused_mid.pending_approval,
+                approved=True,
+                sockets=DEFAULT_SOCKETS,
+                vault={},
+                on_status=lambda k, ph, pct, msg: statuses.append((k, ph)),
+            )
+        self.assertTrue(resumed.compliance_breach)
+        self.assertEqual(resumed.stopped_reason, "breach")
+        self.assertIn("COMPLIANCE LOCKDOWN", resumed.content)
+        # Jev must end in terminal "completed" phase (not active "revising")
+        jev_phases = [ph for k, ph in statuses if k == "jev"]
+        self.assertTrue(jev_phases and jev_phases[-1] == "completed")
+
+        # 6) Untagged audits are NOT attributed to 'coder' in employee health scorecards
+        cards = compute_employee_health_scorecards(
+            [{"id": "coder", "model": "DeepSeek Flash (V4.1)"}, {"id": "planner", "model": "DeepSeek Flash (V4.1)"}],
+            audits=[{"verdict": "BREACH"}],  # no agentId / socketId
+        )
+        self.assertEqual(cards["coder"]["breachCount"], 0)
+        self.assertEqual(cards["coder"]["status"], "healthy")
+
 
 if __name__ == "__main__":
     unittest.main()
+

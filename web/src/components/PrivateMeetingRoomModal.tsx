@@ -28,6 +28,7 @@ interface Props {
   open: boolean;
   token: string;
   initialTargetId?: string;
+  activeMeeting?: MeetingRoomState | null;
   employees: CompanyEmployee[];
   onClose: () => void;
   onLiveUpdate: (snap: LiveAgentSnapshot) => void;
@@ -113,6 +114,7 @@ export const PrivateMeetingRoomModal: React.FC<Props> = ({
   open,
   token,
   initialTargetId = 'ceo',
+  activeMeeting = null,
   employees,
   onClose,
   onLiveUpdate,
@@ -144,6 +146,10 @@ export const PrivateMeetingRoomModal: React.FC<Props> = ({
   const mountedRef = useRef(true);
   const openRef = useRef(open);
   const autoLoopRef = useRef(autoLoop);
+  const includeHrRef = useRef(includeHr);
+  const busyRef = useRef(busy);
+  const tokenRef = useRef(token);
+  const activeMeetingRef = useRef<MeetingRoomState | null>(activeMeeting);
   const unlockedRef = useRef(false);
   const utterRef = useRef<SpeechSynthesisUtterance | null>(null);
   const speechSeqRef = useRef(0);
@@ -153,9 +159,14 @@ export const PrivateMeetingRoomModal: React.FC<Props> = ({
   const selectedVoiceRef = useRef('');
   const rateRef = useRef(speechRate);
   const feedRef = useRef<HTMLDivElement | null>(null);
+  const sendSpokenTurnRef = useRef<(text: string, fromVoice?: boolean) => Promise<void>>(async () => {});
 
   openRef.current = open;
   autoLoopRef.current = autoLoop;
+  includeHrRef.current = includeHr;
+  busyRef.current = busy;
+  tokenRef.current = token;
+  activeMeetingRef.current = activeMeeting;
   selectedVoiceRef.current = selectedVoiceUri;
   rateRef.current = speechRate;
 
@@ -239,7 +250,7 @@ export const PrivateMeetingRoomModal: React.FC<Props> = ({
     };
   }, []);
 
-  const summonEmployee = async (empId: string, withHr = includeHr) => {
+  const summonEmployee = async (empId: string, withHr = includeHrRef.current, resumeExisting = false) => {
     setBusy(true);
     setError('');
     setNotice('');
@@ -249,7 +260,7 @@ export const PrivateMeetingRoomModal: React.FC<Props> = ({
     try {
       const res = await apiFetch<{ meeting: MeetingRoomState; liveAgents: LiveAgentSnapshot }>(
         '/api/meeting/summon',
-        token,
+        tokenRef.current,
         {
           method: 'POST',
           body: JSON.stringify({
@@ -257,6 +268,7 @@ export const PrivateMeetingRoomModal: React.FC<Props> = ({
             includeHr: withHr,
             includeCeo: empId === 'ceo',
             reason: 'Private Founder 1-on-1 check-in',
+            resumeExisting,
           }),
         }
       );
@@ -272,7 +284,7 @@ export const PrivateMeetingRoomModal: React.FC<Props> = ({
     }
   };
 
-  // Auto-summon requested employee whenever modal opens
+  // Resume active meeting for same employee or summon requested employee when modal opens
   useEffect(() => {
     if (!open) {
       stopRec();
@@ -281,9 +293,20 @@ export const PrivateMeetingRoomModal: React.FC<Props> = ({
       setLiveTranscript('');
       return;
     }
-    const desired = initialTargetId || 'ceo';
+    const desired = (initialTargetId || 'ceo').toLowerCase();
     setTargetId(desired);
-    void summonEmployee(desired, includeHr);
+    const liveActive = activeMeetingRef.current;
+    if (liveActive?.active && liveActive.targetAgentId.toLowerCase() === desired) {
+      setMeeting(liveActive);
+      setIncludeHr(liveActive.includeHr);
+      setError('');
+      setNotice('');
+      setDebriefBullets(null);
+      setDebriefProposal(null);
+      setProposalDecided('');
+      return;
+    }
+    void summonEmployee(desired, includeHrRef.current, true);
   }, [open, initialTargetId]);
 
   useEffect(() => {
@@ -383,8 +406,9 @@ export const PrivateMeetingRoomModal: React.FC<Props> = ({
 
   const sendSpokenTurn = async (text: string, fromVoice = true) => {
     const clean = text.trim();
-    if (!clean || busy) return;
+    if (!clean || busyRef.current) return;
     setBusy(true);
+    busyRef.current = true;
     setError('');
     setNotice('');
     setVoiceState('thinking');
@@ -396,9 +420,9 @@ export const PrivateMeetingRoomModal: React.FC<Props> = ({
         meeting: MeetingRoomState;
         liveAgents: LiveAgentSnapshot;
         budget?: BudgetSummary;
-      }>('/api/meeting/speak', token, {
+      }>('/api/meeting/speak', tokenRef.current, {
         method: 'POST',
-        body: JSON.stringify({ prompt: clean, includeHr }),
+        body: JSON.stringify({ prompt: clean, includeHr: includeHrRef.current }),
       });
       if (!mountedRef.current) return;
       setMeeting(res.meeting);
@@ -413,9 +437,11 @@ export const PrivateMeetingRoomModal: React.FC<Props> = ({
         setVoiceState('idle');
       }
     } finally {
+      busyRef.current = false;
       if (mountedRef.current) setBusy(false);
     }
   };
+  sendSpokenTurnRef.current = sendSpokenTurn;
 
   const startListening = (preservePrimer = false) => {
     if (!preservePrimer) stopSpeech();
@@ -466,7 +492,7 @@ export const PrivateMeetingRoomModal: React.FC<Props> = ({
       const captured = finalBufRef.current.trim() || latestRef.current.trim();
       recRef.current = null;
       if (captured) {
-        void sendSpokenTurn(captured, true);
+        void sendSpokenTurnRef.current(captured, true);
       } else {
         setVoiceState('idle');
       }
@@ -512,11 +538,13 @@ export const PrivateMeetingRoomModal: React.FC<Props> = ({
         proposal?: UpgradeProposal | null;
         upgradeProposals?: UpgradeProposal[];
         liveAgents: LiveAgentSnapshot;
-      }>('/api/meeting/close', token, {
+        budget?: BudgetSummary;
+      }>('/api/meeting/close', tokenRef.current, {
         method: 'POST',
         body: JSON.stringify({ saveProposal: true }),
       });
       onLiveUpdate(res.liveAgents);
+      if (res.budget && onBudgetUpdate) onBudgetUpdate(res.budget);
       if (res.upgradeProposals && onProposalsUpdate) {
         onProposalsUpdate(res.upgradeProposals);
       }

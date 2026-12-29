@@ -352,6 +352,15 @@ def execute_blueprint_build(
     ]
 
     run_cost = float(goal.get("estimatedCostUsd") or 0.0)
+    standing_orders = [
+        str(m.get("content") or "").strip()
+        for m in (memories or [])
+        if isinstance(m, dict)
+        and m.get("kind") == "standing_order"
+        and m.get("active", True)
+        and str(m.get("reviewStatus") or "approved") != "pending"
+    ]
+    combined_trace: list[dict[str, Any]] = []
     for st in steps:
         if st.get("status") == "done":
             continue
@@ -417,10 +426,14 @@ def execute_blueprint_build(
                 usage_hook=usage_hook,
                 budget_context=budget_context,
                 memory_scope=f"project:{slug}",
+                standing_orders=standing_orders,
                 pending_memory_review=True,
                 socket_id="coder",
             )
             run_cost += float(outcome.cost_usd or 0.0)
+            for t in outcome.trace:
+                if isinstance(t, dict):
+                    combined_trace.append(t)
             if outcome.stopped_reason == "budget_cap":
                 last_err = outcome.content or "Spend Shield paused build."
                 budget_halted = True
@@ -462,8 +475,16 @@ def execute_blueprint_build(
     )
 
     jev_audits: list[dict[str, Any]] = []
+    breach_detected = False
     if auto_jev:
-        verdict = run_jev_audit(objective, final_output[:7000], vault, attempt=1)
+        verdict = run_jev_audit(
+            objective,
+            final_output[:7000],
+            vault,
+            attempt=1,
+            standing_orders=standing_orders,
+            tool_trace=combined_trace,
+        )
         if verdict.ok:
             jev_audits.append(
                 {
@@ -474,14 +495,24 @@ def execute_blueprint_build(
                     "rubric": verdict.rubric,
                     "report": verdict.report,
                     "ok": True,
+                    **({"breachReasons": verdict.breach_reasons} if verdict.breach_reasons else {}),
                 }
             )
+            if verdict.verdict == "BREACH":
+                breach_detected = True
+                final_output = (
+                    "**JEV-01 COMPLIANCE LOCKDOWN (`VERDICT: BREACH`)**\n\n"
+                    + "\n".join(
+                        f"- {r}"
+                        for r in (verdict.breach_reasons or ["Blueprint build output blocked by Jev-01 compliance gate."])
+                    )
+                )
 
     goal["steps"] = steps
     goal["finalOutput"] = final_output
     goal["jevAudits"] = jev_audits
     goal["estimatedCostUsd"] = round(run_cost, 6)
-    goal["status"] = "completed"
+    goal["status"] = "paused_error" if breach_detected else "completed"
     goal["updatedAt"] = utc_now_iso()
     if on_checkpoint:
         on_checkpoint(goal)

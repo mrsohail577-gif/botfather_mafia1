@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import type {
+  BudgetSummary,
   ChatSession,
   CloneStats,
   JevAuditRecord,
@@ -40,6 +41,7 @@ interface Props {
     auditsAdded?: JevAuditRecord[];
     cloneStats?: CloneStats;
     liveAgents?: LiveAgentSnapshot;
+    budget?: BudgetSummary;
   }) => void;
 }
 
@@ -442,6 +444,7 @@ export const SocketsView: React.FC<Props> = ({
         auditsAdded?: JevAuditRecord[];
         cloneStats?: CloneStats;
         liveAgents?: LiveAgentSnapshot;
+        budget?: BudgetSummary;
       }>('/api/missions/launch', token, {
         method: 'POST',
         body: JSON.stringify({

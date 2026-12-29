@@ -520,7 +520,7 @@ export const App: React.FC = () => {
               setJumpSocketId(sid);
               setTab('command');
             }}
-            onMissionComplete={({ session, mission, auditsAdded, cloneStats, liveAgents: nextLive }) => {
+            onMissionComplete={({ session, mission, auditsAdded, cloneStats, liveAgents: nextLive, budget: nextBudget }) => {
               setData((prev) =>
                 prev
                   ? {
@@ -529,6 +529,7 @@ export const App: React.FC = () => {
                       latestMission: mission,
                       audits: [...(auditsAdded || []), ...prev.audits],
                       cloneStats: cloneStats || prev.cloneStats,
+                      budget: nextBudget ?? prev.budget,
                     }
                   : prev
               );
@@ -620,6 +621,7 @@ export const App: React.FC = () => {
         open={meetingRoomOpen}
         token={idToken}
         initialTargetId={meetingTargetId}
+        activeMeeting={liveAgents.companyMap?.meetingRoom || null}
         employees={liveAgents.companyMap?.employees || []}
         onClose={() => setMeetingRoomOpen(false)}
         onLiveUpdate={setLiveAgents}

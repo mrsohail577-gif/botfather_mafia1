@@ -255,6 +255,7 @@ class HQStore:
         attempt: int = 1,
         grade: str = "—",
         rubric: dict[str, float] | None = None,
+        agent_id: str = "",
     ) -> dict[str, Any]:
         doc_id = uuid.uuid4().hex
         now = utc_now_iso()
@@ -269,6 +270,9 @@ class HQStore:
             "attempt": int(attempt),
             "createdAt": now,
         }
+        clean_agent_id = str(agent_id or "").strip().lower()[:48]
+        if clean_agent_id:
+            doc_data["agentId"] = clean_agent_id
         if score is not None:
             doc_data["score"] = float(score)
         if isinstance(rubric, dict) and rubric:
@@ -444,10 +448,12 @@ class HQStore:
         existing_created = now
         if memory_id:
             snap = self.db.collection("memories").document(memory_id).get()
-            if snap.exists and (snap.to_dict() or {}).get("ownerId") == self.owner_id:
+            if snap.exists:
                 old = snap.to_dict() or {}
+                if old.get("ownerId") != self.owner_id:
+                    raise PermissionError("Cannot overwrite another owner's memory.")
                 existing_created = str(old.get("createdAt") or now)
-                for preserve_key in ("scope", "reviewStatus", "expiresAt"):
+                for preserve_key in ("scope", "reviewStatus", "expiresAt", "source"):
                     if preserve_key not in merged and old.get(preserve_key) is not None:
                         merged[preserve_key] = old[preserve_key]
 
@@ -846,6 +852,13 @@ class HQStore:
     def save_upgrade_proposal(self, proposal: dict[str, Any], *, proposal_id: str | None = None) -> dict[str, Any]:
         now = utc_now_iso()
         doc_id = proposal_id or str(proposal.get("id") or uuid.uuid4().hex)
+        existing_created = str(proposal.get("createdAt") or now)
+        snap = self.db.collection("upgrade_proposals").document(doc_id).get()
+        if snap.exists:
+            old = snap.to_dict() or {}
+            if old.get("ownerId") != self.owner_id:
+                raise PermissionError("Cannot overwrite another owner's upgrade proposal.")
+            existing_created = str(old.get("createdAt") or existing_created)
         raw_bullets = proposal.get("bullets") if isinstance(proposal.get("bullets"), list) else []
         bullets = [str(b).strip()[:240] for b in raw_bullets if str(b).strip()][:4]
         doc_data = {
@@ -858,7 +871,7 @@ class HQStore:
             "requiresFounderApproval": bool(proposal.get("requiresFounderApproval", True)),
             "status": str(proposal.get("status") or "pending")[:24],
             "skillDraft": proposal.get("skillDraft") if isinstance(proposal.get("skillDraft"), dict) else None,
-            "createdAt": str(proposal.get("createdAt") or now),
+            "createdAt": existing_created,
             "updatedAt": now,
         }
         self.db.collection("upgrade_proposals").document(doc_id).set(doc_data)

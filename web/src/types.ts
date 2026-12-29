@@ -30,7 +30,7 @@ export interface AgentStep {
 export interface JevAuditRecord {
   id?: string;
   attempt?: number;
-  verdict: 'PASS' | 'FAIL' | 'UNKNOWN' | string;
+  verdict: 'PASS' | 'FAIL' | 'BREACH' | 'UNKNOWN' | string;
   score?: number | null;
   grade?: string;
   rubric?: Record<string, number>;
@@ -41,6 +41,7 @@ export interface JevAuditRecord {
   workerModel?: string;
   createdAt?: string;
   ok?: boolean;
+  breachReasons?: string[];
 }
 
 export interface DelegationRoomSummary {
@@ -508,6 +509,7 @@ export interface BootstrapData {
   skillDrafts?: SkillDraft[];
   upgradeProposals?: UpgradeProposal[];
   meetingRoom?: MeetingRoomState | null;
+  agentOs?: Record<string, unknown>;
   budget?: BudgetSummary;
   liveAgents?: LiveAgentSnapshot;
   latestMission?: MissionRecord | null;

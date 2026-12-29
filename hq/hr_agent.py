@@ -192,6 +192,7 @@ def research_and_draft_skill(
     vault: dict[str, Any],
     allowed_tools: list[str] | None = None,
     lessons: list[dict[str, Any]] | None = None,
+    usage_hook: Any = None,
 ) -> tuple[bool, dict[str, Any], str]:
     """Research public best practices & distill a vetted pure-Markdown SKILL.md SOP (zero raw scripts)."""
     from hq.tools import tool_web_search
@@ -226,6 +227,17 @@ def research_and_draft_skill(
 
     model_label = select_auto_route_model(clean_topic, vault)
     res = call_worker(model_label, system_prompt, user_prompt, vault, timeout=45.0)
+    if res.ok and callable(usage_hook):
+        usage_hook(
+            {
+                "model": res.model,
+                "inputTokens": res.input_tokens,
+                "outputTokens": res.output_tokens,
+                "cacheReadTokens": res.cache_read_tokens,
+                "costUsd": res.cost_usd,
+                "kind": "hr_skill_research",
+            }
+        )
     if not res.ok:
         return False, {}, f"HR-01 skill drafting failed: {res.error}"
 
@@ -278,7 +290,9 @@ def compute_employee_health_scorecards(
     for a in audits or []:
         if not isinstance(a, dict):
             continue
-        eid = str(a.get("agentId") or a.get("socketId") or "coder").strip().lower()
+        eid = str(a.get("agentId") or a.get("socketId") or "").strip().lower()
+        if not eid:
+            continue
         v = str(a.get("verdict") or "").upper()
         if v in ("PASS", "FAIL", "BREACH"):
             total_audit_by_emp[eid] = total_audit_by_emp.get(eid, 0) + 1
@@ -392,6 +406,7 @@ def distill_meeting_debrief(
     meeting: dict[str, Any],
     *,
     vault: dict[str, Any] | None = None,
+    usage_hook: Any = None,
 ) -> dict[str, Any]:
     """Distill a Private Meeting Room conversation into 1-4 crisp bullets + optional upgrade/lesson proposal."""
     target_id = str(meeting.get("targetAgentId") or "ceo").strip().lower()
@@ -434,6 +449,17 @@ def distill_meeting_debrief(
             vault,
             timeout=25.0,
         )
+        if res.ok and callable(usage_hook):
+            usage_hook(
+                {
+                    "model": res.model,
+                    "inputTokens": res.input_tokens,
+                    "outputTokens": res.output_tokens,
+                    "cacheReadTokens": res.cache_read_tokens,
+                    "costUsd": res.cost_usd,
+                    "kind": "meeting_debrief",
+                }
+            )
         if res.ok and res.content.strip():
             parsed_lines = [
                 line.strip()

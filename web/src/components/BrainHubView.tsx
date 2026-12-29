@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { BookOpen, Brain, Check, Plug, Plus, Sparkles, Trash2 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import type {
+  BudgetSummary,
   ChatSession,
   CloneStats,
   JevAuditRecord,
@@ -34,6 +35,7 @@ interface Props {
     auditsAdded?: JevAuditRecord[];
     cloneStats?: CloneStats;
     liveAgents?: LiveAgentSnapshot;
+    budget?: BudgetSummary;
   }) => void;
   onMemoriesChange: (items: PersonalMemory[]) => void;
   onSkillsChange: (skills: Skill[]) => void;
@@ -377,6 +379,8 @@ export const BrainHubView: React.FC<Props> = ({
                                 }
                               );
                               onMemoriesChange(res.memories);
+                            } catch (err: unknown) {
+                              setError((err as Error).message || 'Could not approve memory.');
                             } finally {
                               setBusy(false);
                             }

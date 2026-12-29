@@ -463,6 +463,7 @@ def _run_tool_loop(
             mcp_registry=mcp_registry,
             pending_review=pending_memory_review,
             memory_scope=memory_scope,
+            allow_mutating_http=require_approval,
         )
         if sensitive and tool_res.ok and fp:
             seen_mutations.add(fp)
@@ -660,7 +661,7 @@ def _apply_jev_audit_and_revisions(
                 "Summon the employee or HR-01 into the Private Meeting Room to review before retrying."
             )
             if on_status:
-                on_status("jev", "revising", 100, "COMPLIANCE BREACH LOCKDOWN — output blocked by Jev-01.")
+                on_status("jev", "completed", 100, "COMPLIANCE BREACH LOCKDOWN — output blocked by Jev-01.")
             break
 
         if verdict.verdict != "FAIL" or attempt >= max_attempts:
@@ -756,7 +757,10 @@ def execute_order(
             effective_tools.add("memory_search")
         if callable(memory_hook):
             effective_tools.add("memory_save")
-        for full_mcp_name in mcp_registry.keys():
+        for full_mcp_name, meta in mcp_registry.items():
+            # Never expose approval-gated MCP tools to headless/background runs where interactive approval is disabled
+            if not require_approval and bool(meta.get("requireApproval", True)):
+                continue
             effective_tools.add(full_mcp_name)
 
     tool_prompt = describe_tools_for_prompt(effective_tools, mcp_registry=mcp_registry)

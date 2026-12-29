@@ -225,6 +225,7 @@ def execute_goal_with_checkpoints(
     ]
     run_cost = float(goal.get("estimatedCostUsd") or 0.0)
     tools_used: list[str] = []
+    combined_trace: list[dict[str, Any]] = []
 
     def _run_step_attempt(st_obj: dict[str, Any], prompt_text: str, model_lbl: str, sock_obj: dict[str, Any]) -> Any:
         sid = str(sock_obj.get("id") or "coder")
@@ -322,7 +323,10 @@ def execute_goal_with_checkpoints(
             )
             outcome = _run_step_attempt(st, retry_prompt, model_label, sock)
             run_cost += float(outcome.cost_usd or 0.0)
-            tools_used.extend(str(t.get("tool") or "") for t in outcome.trace if isinstance(t, dict))
+            for t in outcome.trace:
+                if isinstance(t, dict):
+                    combined_trace.append(t)
+                    tools_used.append(str(t.get("tool") or ""))
             if outcome.stopped_reason == "budget_cap":
                 last_err = outcome.content or "Spend Shield paused step."
                 budget_halted = True
@@ -357,11 +361,20 @@ def execute_goal_with_checkpoints(
                 st["attempts"] = int(st.get("attempts") or 0) + 1
                 replan_prompt = (
                     f"OVERALL GOAL:\n{objective}\n\n"
-                    f"REPLANNED STEP (#{st['index']} — {st['title']}):\n{st['instruction']}\n"
+                    + (
+                        "COMPLETED PRIOR STEPS:\n" + "\n\n".join(completed_context[-4:]) + "\n\n"
+                        if completed_context
+                        else ""
+                    )
+                    + f"REPLANNED STEP (#{st['index']} — {st['title']}):\n{st['instruction']}\n"
                     f"REPLAN NOTE: {st.get('replanNote', '')}\n\nComplete this step cleanly."
                 )
                 outcome = _run_step_attempt(st, replan_prompt, model_label, sock)
                 run_cost += float(outcome.cost_usd or 0.0)
+                for t in outcome.trace:
+                    if isinstance(t, dict):
+                        combined_trace.append(t)
+                        tools_used.append(str(t.get("tool") or ""))
                 if outcome.stopped_reason == "budget_cap":
                     last_err = outcome.content or "Spend Shield paused step."
                     budget_halted = True
@@ -425,10 +438,18 @@ def execute_goal_with_checkpoints(
     final_output = synth.content.strip() if synth.ok and synth.content.strip() else "\n\n".join(completed_context)
 
     jev_audits: list[dict[str, Any]] = []
+    breach_detected = False
     if auto_jev:
         max_att = 1 + max(0, min(int(max_jev_revisions), 2))
         for att in range(1, max_att + 1):
-            verdict = run_jev_audit(objective, final_output, vault, attempt=att, standing_orders=standing_orders)
+            verdict = run_jev_audit(
+                objective,
+                final_output,
+                vault,
+                attempt=att,
+                standing_orders=standing_orders,
+                tool_trace=combined_trace,
+            )
             if not verdict.ok:
                 break
             jev_audits.append(
@@ -444,10 +465,13 @@ def execute_goal_with_checkpoints(
                 }
             )
             if verdict.verdict == "BREACH":
+                breach_detected = True
                 final_output = (
                     "**JEV-01 COMPLIANCE LOCKDOWN (`VERDICT: BREACH`)**\n\n"
                     + "\n".join(f"- {r}" for r in (verdict.breach_reasons or ["Goal output blocked by compliance gate."]))
                 )
+                if on_packet:
+                    on_packet("jev", "ceo", "red", "alert", "Goal Compliance BREACH", "Jev-01 locked down deliverable.")
                 break
             if verdict.verdict != "FAIL" or att >= max_att:
                 break
@@ -481,7 +505,7 @@ def execute_goal_with_checkpoints(
     goal["finalOutput"] = final_output
     goal["jevAudits"] = jev_audits
     goal["estimatedCostUsd"] = round(run_cost, 6)
-    goal["status"] = "completed"
+    goal["status"] = "paused_error" if breach_detected else "completed"
     goal["updatedAt"] = utc_now_iso()
     if on_checkpoint:
         on_checkpoint(goal)

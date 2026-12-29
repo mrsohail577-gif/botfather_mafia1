@@ -164,7 +164,8 @@ def resolve_jailed_path(root: Path, rel_path: str) -> Path:
 def _is_blocked_ip(ip_str: str) -> bool:
     ip = ipaddress.ip_address(ip_str)
     return (
-        ip.is_private
+        not ip.is_global
+        or ip.is_private
         or ip.is_loopback
         or ip.is_link_local
         or ip.is_multicast
@@ -239,11 +240,14 @@ def tool_workspace_write(root: Path, path: str, content: str) -> ToolResult:
         return ToolResult(False, f"workspace_write error: {exc}", error_code="WORKSPACE_ERROR")
 
 
-def tool_web_search(query: str, max_results: int = 5) -> ToolResult:
+def tool_web_search(query: str, max_results: Any = 5) -> ToolResult:
     q = (query or "").strip()
     if not q:
         return ToolResult(False, "Search query cannot be empty.", error_code="INVALID_ARGUMENTS")
-    limit = max(1, min(int(max_results or 5), 8))
+    try:
+        limit = max(1, min(int(max_results if max_results is not None else 5), 8))
+    except (TypeError, ValueError):
+        return ToolResult(False, "max_results must be an integer between 1 and 8.", error_code="INVALID_ARGUMENTS")
     try:
         from ddgs import DDGS
 
@@ -384,6 +388,7 @@ def execute_tool(
     mcp_registry: dict[str, dict[str, Any]] | None = None,
     pending_review: bool = False,
     memory_scope: str = "global",
+    allow_mutating_http: bool = True,
 ) -> ToolResult:
     """Dispatch a single sandboxed tool invocation (local, personal memory, or remote MCP) with strict validation & redaction."""
     ok_args, err_code, err_msg, hint = validate_tool_args(
@@ -398,7 +403,7 @@ def execute_tool(
 
         q = str(args.get("query", "")).strip()
         kind = str(args.get("kind", "")).strip() or None
-        hits = search_memories(memories or [], q, kind=kind, limit=8)
+        hits = search_memories(memories or [], q, kind=kind, scope=memory_scope, limit=8)
         if not hits:
             res = ToolResult(True, "No matching personal memories found.")
         else:
@@ -421,6 +426,17 @@ def execute_tool(
                     recovery_hint="Save a 'fact', 'preference', or 'lesson' instead, or suggest a Standing Order to the Founder.",
                 )
             else:
+                raw_imp = args.get("importance", 3)
+                try:
+                    importance_val = int(raw_imp if raw_imp is not None and raw_imp != "" else 3)
+                except (TypeError, ValueError):
+                    return ToolResult(
+                        False,
+                        "memory_save 'importance' must be an integer between 1 and 5.",
+                        error_code="INVALID_ARGUMENTS",
+                        recovery_hint="Pass an integer 1..5 for importance.",
+                    )
+
                 from hq.hr_agent import vet_skill_or_memory_content
                 import hq.memory as mem_mod
 
@@ -435,7 +451,7 @@ def execute_tool(
                         "title": title or content[:60],
                         "content": content,
                         "tags": args.get("tags") if isinstance(args.get("tags"), list) else [],
-                        "importance": int(args.get("importance", 3) or 3),
+                        "importance": max(1, min(5, importance_val)),
                         "source": "agent",
                         "scope": str(args.get("scope") or memory_scope or "global").strip()[:64],
                         "reviewStatus": "pending" if pending_review else "approved",
@@ -476,14 +492,33 @@ def execute_tool(
         elif tool_name == "workspace_write":
             res = tool_workspace_write(root, str(args.get("path", "")), str(args.get("content", "")))
         elif tool_name == "web_search":
-            res = tool_web_search(str(args.get("query", "")), int(args.get("max_results", 5) or 5))
+            raw_max = args.get("max_results", 5)
+            try:
+                max_results_val = int(raw_max if raw_max is not None and raw_max != "" else 5)
+            except (TypeError, ValueError):
+                return ToolResult(
+                    False,
+                    "web_search 'max_results' must be an integer between 1 and 10.",
+                    error_code="INVALID_ARGUMENTS",
+                    recovery_hint="Pass an integer 1..10 for max_results.",
+                )
+            res = tool_web_search(str(args.get("query", "")), max_results_val)
         elif tool_name == "http_fetch":
-            res = tool_http_fetch(
-                str(args.get("url", "")),
-                method=str(args.get("method", "GET")),
-                headers=args.get("headers") if isinstance(args.get("headers"), dict) else None,
-                body=args.get("body"),
-            )
+            method_val = str(args.get("method", "GET")).upper()
+            if not allow_mutating_http and method_val != "GET":
+                res = ToolResult(
+                    False,
+                    f"Non-GET http_fetch ({method_val}) requires interactive Founder approval and is disabled in autonomous/background runs.",
+                    error_code="APPROVAL_REQUIRED",
+                    recovery_hint="Use GET for read-only fetches or ask the Founder to run this interactively.",
+                )
+            else:
+                res = tool_http_fetch(
+                    str(args.get("url", "")),
+                    method=method_val,
+                    headers=args.get("headers") if isinstance(args.get("headers"), dict) else None,
+                    body=args.get("body"),
+                )
         elif tool_name == "python_exec":
             res = tool_python_exec(root, str(args.get("code", "")))
         else:

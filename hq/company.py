@@ -309,6 +309,7 @@ class MissionTaskResult:
     ok: bool
     output: str
     trace: list[dict[str, Any]] = field(default_factory=list)
+    cost_usd: float = 0.0
 
 
 @dataclass
@@ -474,7 +475,7 @@ def run_company_mission(
             vault=vault,
             allowed_tools=safe_tools,
             max_steps=min(4, int(worker.get("maxSteps") or 4)),
-            require_approval=True,
+            require_approval=False,
             auto_jev=False,
             auto_revise=False,
             on_status=(
@@ -508,6 +509,7 @@ def run_company_mission(
             ok=outcome.ok,
             output=outcome.content if outcome.ok else f"[Worker error: {outcome.error}]",
             trace=outcome.trace,
+            cost_usd=float(outcome.cost_usd or 0.0),
         )
 
     results: list[MissionTaskResult] = []
@@ -515,6 +517,7 @@ def run_company_mission(
         futures = [pool.submit(_run_one, w, sub) for w, sub in assignments]
         for fut in as_completed(futures):
             results.append(fut.result())
+    mission_cost += sum(float(r.cost_usd or 0.0) for r in results)
 
     if on_status:
         on_status("planner", "thinking", 78, "Consolidating all specialist outputs into final deliverable...", planner_model)
@@ -529,6 +532,7 @@ def run_company_mission(
         "Synthesize these specialist findings into one cohesive, executive-ready final answer."
     )
     synth_model = planner_model
+    allow_synth = True
     if isinstance(budget_context, dict):
         ok_b, eff_m, _note = evaluate_budget_guard(
             requested_model=synth_model,
@@ -540,19 +544,26 @@ def run_company_mission(
         )
         if ok_b:
             synth_model = eff_m
-    synth_res = call_worker(synth_model, f"{planner['mindset']}{mem_block}", synth_prompt, vault)
-    if synth_res.ok and usage_hook:
-        usage_hook(
-            {
-                "model": synth_res.model,
-                "inputTokens": synth_res.input_tokens,
-                "outputTokens": synth_res.output_tokens,
-                "cacheReadTokens": synth_res.cache_read_tokens,
-                "costUsd": synth_res.cost_usd,
-                "kind": "mission_synthesis",
-            }
-        )
-    final_text = synth_res.content if synth_res.ok else worker_sections
+        else:
+            allow_synth = False
+    if allow_synth:
+        synth_res = call_worker(synth_model, f"{planner['mindset']}{mem_block}", synth_prompt, vault)
+        if synth_res.ok:
+            mission_cost += float(synth_res.cost_usd or 0.0)
+            if usage_hook:
+                usage_hook(
+                    {
+                        "model": synth_res.model,
+                        "inputTokens": synth_res.input_tokens,
+                        "outputTokens": synth_res.output_tokens,
+                        "cacheReadTokens": synth_res.cache_read_tokens,
+                        "costUsd": synth_res.cost_usd,
+                        "kind": "mission_synthesis",
+                    }
+                )
+        final_text = synth_res.content if synth_res.ok else worker_sections
+    else:
+        final_text = f"> **Spend Shield:** Synthesis call skipped due to budget cap; returning verified specialist sections directly.\n\n{worker_sections}"
 
     # Optional Jev Supreme Judge consolidation audit with zero-tolerance BREACH lockdown
     audits: list[dict[str, Any]] = []
@@ -637,7 +648,7 @@ def run_company_mission(
             last_a = audits[-1]
             on_status(
                 "jev",
-                "completed" if last_a.get("verdict") != "BREACH" else "revising",
+                "completed",
                 100,
                 f"Mission verdict: {last_a.get('verdict')} ({last_a.get('score', '—')}/10).",
                 f"Custom: {JEV_PROVIDER_NAME}",

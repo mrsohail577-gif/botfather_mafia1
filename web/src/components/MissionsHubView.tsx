@@ -258,7 +258,7 @@ export const MissionsHubView: React.FC<Props> = ({
     if (!routineForm.name.trim() || !routineForm.prompt.trim()) return;
     setBusy(true);
     try {
-      const res = await apiFetch<{ automations: AutomationRule[] }>('/api/automations', token, {
+      const res = await apiFetch<{ automations: AutomationRule[]; liveAgents?: LiveAgentSnapshot }>('/api/automations', token, {
         method: 'POST',
         body: JSON.stringify({
           name: routineForm.name.trim(),
@@ -276,6 +276,7 @@ export const MissionsHubView: React.FC<Props> = ({
         }),
       });
       onAutomationsChange(res.automations);
+      if (res.liveAgents && onLiveAgentsUpdate) onLiveAgentsUpdate(res.liveAgents);
       setShowNewRoutine(false);
       setRoutineForm({
         name: '',
@@ -305,8 +306,10 @@ export const MissionsHubView: React.FC<Props> = ({
         run: AutomationRun;
         automations: AutomationRule[];
         runs: AutomationRun[];
+        liveAgents?: LiveAgentSnapshot;
       }>(`/api/automations/${auto.id}/run`, token, { method: 'POST' });
       onAutomationsChange(res.automations, res.runs);
+      if (res.liveAgents && onLiveAgentsUpdate) onLiveAgentsUpdate(res.liveAgents);
       flash(`"${auto.name}" finished (${res.run.status}).`);
     } catch (err) {
       fail(err);
@@ -318,11 +321,12 @@ export const MissionsHubView: React.FC<Props> = ({
   const toggleRoutine = async (auto: AutomationRule) => {
     setBusy(true);
     try {
-      const res = await apiFetch<{ automations: AutomationRule[] }>(`/api/automations/${auto.id}`, token, {
+      const res = await apiFetch<{ automations: AutomationRule[]; liveAgents?: LiveAgentSnapshot }>(`/api/automations/${auto.id}`, token, {
         method: 'PUT',
         body: JSON.stringify({ ...auto, enabled: !auto.enabled }),
       });
       onAutomationsChange(res.automations);
+      if (res.liveAgents && onLiveAgentsUpdate) onLiveAgentsUpdate(res.liveAgents);
     } catch (err) {
       fail(err);
     } finally {
@@ -333,10 +337,11 @@ export const MissionsHubView: React.FC<Props> = ({
   const deleteRoutine = async (id: string) => {
     setBusy(true);
     try {
-      const res = await apiFetch<{ automations: AutomationRule[] }>(`/api/automations/${id}`, token, {
+      const res = await apiFetch<{ automations: AutomationRule[]; liveAgents?: LiveAgentSnapshot }>(`/api/automations/${id}`, token, {
         method: 'DELETE',
       });
       onAutomationsChange(res.automations);
+      if (res.liveAgents && onLiveAgentsUpdate) onLiveAgentsUpdate(res.liveAgents);
       flash('Routine deleted.');
     } catch (err) {
       fail(err);
@@ -351,7 +356,7 @@ export const MissionsHubView: React.FC<Props> = ({
     if (!mcpName.trim() || !mcpUrl.trim()) return;
     setBusy(true);
     try {
-      const res = await apiFetch<{ mcpServers: McpServer[] }>('/api/mcp', token, {
+      const res = await apiFetch<{ mcpServers: McpServer[]; liveAgents?: LiveAgentSnapshot }>('/api/mcp', token, {
         method: 'POST',
         body: JSON.stringify({
           name: mcpName.trim(),
@@ -363,6 +368,7 @@ export const MissionsHubView: React.FC<Props> = ({
         }),
       });
       onMcpServersChange(res.mcpServers);
+      if (res.liveAgents && onLiveAgentsUpdate) onLiveAgentsUpdate(res.liveAgents);
       setMcpName('');
       setMcpUrl('');
       setMcpToken('');
@@ -379,12 +385,13 @@ export const MissionsHubView: React.FC<Props> = ({
     setBusy(true);
     setNotice(`Discovering live tools on ${srv.name}...`);
     try {
-      const res = await apiFetch<{ ok: boolean; message: string; mcpServers: McpServer[] }>(
+      const res = await apiFetch<{ ok: boolean; message: string; mcpServers: McpServer[]; liveAgents?: LiveAgentSnapshot }>(
         `/api/mcp/${srv.id}/discover`,
         token,
         { method: 'POST' }
       );
       onMcpServersChange(res.mcpServers);
+      if (res.liveAgents && onLiveAgentsUpdate) onLiveAgentsUpdate(res.liveAgents);
       if (res.ok) flash(`${srv.name}: ${res.message}`);
       else setError(`${srv.name}: ${res.message}`);
     } catch (err) {
@@ -397,8 +404,9 @@ export const MissionsHubView: React.FC<Props> = ({
   const deleteMcp = async (id: string) => {
     setBusy(true);
     try {
-      const res = await apiFetch<{ mcpServers: McpServer[] }>(`/api/mcp/${id}`, token, { method: 'DELETE' });
+      const res = await apiFetch<{ mcpServers: McpServer[]; liveAgents?: LiveAgentSnapshot }>(`/api/mcp/${id}`, token, { method: 'DELETE' });
       onMcpServersChange(res.mcpServers);
+      if (res.liveAgents && onLiveAgentsUpdate) onLiveAgentsUpdate(res.liveAgents);
       flash('Connector removed.');
     } catch (err) {
       fail(err);

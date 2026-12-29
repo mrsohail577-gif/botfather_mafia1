@@ -100,6 +100,7 @@ def route_founder_order(
     existing_skills: list[dict[str, Any]] | None = None,
     budget_summary: dict[str, Any] | None = None,
     force_delegate: bool = False,
+    usage_hook: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
     """Route a Founder order: 0-LLM single-specialist fast path OR CEO+HR multi-room DAG with 1-4 bullet brief."""
     raw = (order or "").strip()
@@ -169,6 +170,17 @@ def route_founder_order(
         vault,
         timeout=30.0,
     )
+    if triage_res.ok and usage_hook:
+        usage_hook(
+            {
+                "model": triage_res.model,
+                "inputTokens": triage_res.input_tokens,
+                "outputTokens": triage_res.output_tokens,
+                "cacheReadTokens": triage_res.cache_read_tokens,
+                "costUsd": triage_res.cost_usd,
+                "kind": "ceo_triage",
+            }
+        )
 
     plan_summary = ""
     parsed_tasks: list[dict[str, Any]] = []
@@ -282,6 +294,7 @@ def _run_supervisor_waves(
     start_wave_idx: int = 0,
     accumulated_cost_usd: float = 0.0,
     initial_trace: list[dict[str, Any]] | None = None,
+    check_agent_control: Callable[[str], tuple[bool, str]] | None = None,
 ) -> ExecutionOutcome:
     """Execute validated DAG waves with inter-room highway packets, Bounded-Autonomy pause, and CEO synthesis."""
     by_id = {s["id"]: s for s in sockets}
@@ -293,6 +306,15 @@ def _run_supervisor_waves(
     budget_notes: list[str] = []
     standing_orders = _extract_standing_orders(memories)
     lessons = _extract_approved_lessons(memories)
+
+    def _combined_control(sid: str) -> tuple[bool, str]:
+        if check_control:
+            p_orch, n_orch = check_control()
+            if p_orch or n_orch:
+                return p_orch, n_orch
+        if check_agent_control:
+            return check_agent_control(sid)
+        return False, ""
 
     try:
         for w_idx in range(start_wave_idx, len(waves)):
@@ -355,8 +377,8 @@ def _run_supervisor_waves(
                     require_approval=req_app,
                     auto_jev=False,
                     auto_revise=False,
-                    on_status=(lambda _k, ph, pct, msg, _sid=sid: on_status(_sid, ph, min(90, pct), msg)) if on_status else None,
-                    check_control=check_control,
+                    on_status=(lambda k, ph, pct, msg, _sid=sid: on_status(_sid if k in ("worker", "tools") else k, ph, min(90, pct), msg)) if on_status else None,
+                    check_control=(lambda _sid=sid: _combined_control(_sid)) if (check_control or check_agent_control) else None,
                     memories=memories,
                     memory_hook=memory_hook,
                     mcp_servers=mcp_servers,
@@ -394,6 +416,7 @@ def _run_supervisor_waves(
                     out.pending_approval.socket_id = task_spec["socketId"]
                     out.pending_approval.callsign = str(sock.get("callsign") or sock["name"])
                     out.pending_approval.accumulated_cost_usd = round(total_cost, 6)
+                    # Preserve outer Jev/BREACH settings and prior wave trace across mid-wave pause!
                     out.pending_approval.supervisor_state = {
                         "cleanOrder": clean_order,
                         "planSummary": plan_summary,
@@ -402,6 +425,10 @@ def _run_supervisor_waves(
                         "activeTaskId": task_spec["id"],
                         "completedTasks": done_map,
                         "memoryScope": memory_scope,
+                        "autoJev": bool(auto_jev),
+                        "autoRevise": bool(auto_revise),
+                        "maxRevisions": int(max_revisions),
+                        "priorTrace": list(all_trace),
                     }
                     if on_packet:
                         on_packet(task_spec["socketId"], "ceo", "red", "approval_needed", f"Approval: {out.pending_approval.tool}", "Paused for Founder approval")
@@ -549,6 +576,7 @@ def execute_supervised_order(
     on_status: StatusHook | None = None,
     on_packet: PacketHook | None = None,
     check_control: ControlHook | None = None,
+    check_agent_control: Callable[[str], tuple[bool, str]] | None = None,
     usage_hook: Callable[[dict[str, Any]], None] | None = None,
     budget_context: dict[str, Any] | None = None,
     memory_scope: str = "global",
@@ -566,6 +594,7 @@ def execute_supervised_order(
         existing_skills=existing_skills,
         budget_summary=budget_context,
         force_delegate=force_delegate,
+        usage_hook=usage_hook,
     )
     clean_order = route["cleanOrder"]
     by_id = {s["id"]: s for s in (sockets or DEFAULT_SOCKETS)}
@@ -582,6 +611,16 @@ def execute_supervised_order(
         sock_mindset = sock.get("mindset") or f"You are {sock['name']}."
         sys_prompt = f"{sock_mindset}{mem_block}"
 
+        def _single_control() -> tuple[bool, str]:
+            if check_control:
+                p_orch, n_orch = check_control()
+                if p_orch or n_orch:
+                    return p_orch, n_orch
+            if check_agent_control:
+                return check_agent_control(sid)
+            return False, ""
+
+        paused_for_approval = False
         try:
             outcome = execute_order(
                 owner_id=owner_id,
@@ -596,8 +635,8 @@ def execute_supervised_order(
                 auto_jev=auto_jev,
                 auto_revise=auto_revise,
                 max_revisions=max_revisions,
-                on_status=(lambda k, ph, pct, msg: on_status(sid if k == "worker" else k, ph, pct, msg)) if on_status else None,
-                check_control=check_control,
+                on_status=(lambda k, ph, pct, msg: on_status(sid if k in ("worker", "tools") else k, ph, pct, msg)) if on_status else None,
+                check_control=_single_control if (check_control or check_agent_control) else None,
                 memories=memories,
                 memory_hook=memory_hook,
                 mcp_servers=mcp_servers,
@@ -623,6 +662,7 @@ def execute_supervised_order(
                 ],
             }
             if outcome.pending_approval is not None:
+                paused_for_approval = True
                 outcome.pending_approval.socket_id = sid
                 outcome.pending_approval.callsign = str(sock.get("callsign") or sock["name"])
             elif on_packet and outcome.ok:
@@ -630,6 +670,8 @@ def execute_supervised_order(
             return outcome
         finally:
             if on_status:
+                if not paused_for_approval:
+                    on_status(sid, "completed", 100, "Delivered fast-routed task.")
                 on_status("orchestrator", "ready", 100, "Standing by for Founder directives.")
 
     # Multi-room CEO + HR-01 orchestrated run
@@ -675,6 +717,10 @@ def execute_supervised_order(
                     "activeTaskId": "",
                     "completedTasks": {},
                     "memoryScope": memory_scope,
+                    "autoJev": bool(auto_jev),
+                    "autoRevise": bool(auto_revise),
+                    "maxRevisions": int(max_revisions),
+                    "priorTrace": [],
                 },
             ),
         )
@@ -696,6 +742,7 @@ def execute_supervised_order(
         on_status=on_status,
         on_packet=on_packet,
         check_control=check_control,
+        check_agent_control=check_agent_control,
         usage_hook=usage_hook,
         budget_context=budget_context,
         memory_scope=memory_scope,
@@ -717,6 +764,7 @@ def resume_supervised_order(
     on_status: StatusHook | None = None,
     on_packet: PacketHook | None = None,
     check_control: ControlHook | None = None,
+    check_agent_control: Callable[[str], tuple[bool, str]] | None = None,
     usage_hook: Callable[[dict[str, Any]], None] | None = None,
     budget_context: dict[str, Any] | None = None,
 ) -> ExecutionOutcome:
@@ -726,6 +774,10 @@ def resume_supervised_order(
     plan_summary = str(sup.get("planSummary") or "CEO multi-room execution")
     waves = sup.get("waves") if isinstance(sup.get("waves"), list) else []
     memory_scope = str(sup.get("memoryScope") or pending.memory_scope or "global")
+    outer_auto_jev = bool(sup.get("autoJev", pending.auto_jev))
+    outer_auto_revise = bool(sup.get("autoRevise", pending.auto_revise))
+    outer_max_revisions = int(sup.get("maxRevisions", pending.max_revisions))
+    prior_trace = list(sup.get("priorTrace") or [])
 
     # Case 1: Pre-launch 1-4 bullet CEO + HR-01 plan approval
     if pending.tool == "ceo_dispatch_plan":
@@ -748,22 +800,33 @@ def resume_supervised_order(
             memory_hook=memory_hook,
             mcp_servers=mcp_servers,
             require_approval=require_approval,
-            auto_jev=pending.auto_jev,
-            auto_revise=pending.auto_revise,
-            max_revisions=pending.max_revisions,
+            auto_jev=outer_auto_jev,
+            auto_revise=outer_auto_revise,
+            max_revisions=outer_max_revisions,
             on_status=on_status,
             on_packet=on_packet,
             check_control=check_control,
+            check_agent_control=check_agent_control,
             usage_hook=usage_hook,
             budget_context=budget_context,
             memory_scope=memory_scope,
             accumulated_cost_usd=float(pending.accumulated_cost_usd or 0.0),
+            initial_trace=prior_trace,
         )
 
     # Case 2: Mid-wave specialist tool approval -> finish active specialist, preserve Wave 1 results, run remaining waves
     by_id = {s["id"]: s for s in sockets}
     active_sock = by_id.get(pending.socket_id) or DEFAULT_SOCKETS[1]
     standing_orders = _extract_standing_orders(memories)
+
+    def _resume_sub_control() -> tuple[bool, str]:
+        if check_control:
+            p_orch, n_orch = check_control()
+            if p_orch or n_orch:
+                return p_orch, n_orch
+        if check_agent_control:
+            return check_agent_control(pending.socket_id)
+        return False, ""
 
     resumed_sub = resume_pending_approval(
         owner_id=owner_id,
@@ -772,8 +835,8 @@ def resume_supervised_order(
         vault=vault,
         base_system_prompt=pending.system_prompt,
         require_approval=require_approval,
-        on_status=(lambda k, ph, pct, msg: on_status(pending.socket_id if k == "worker" else k, ph, pct, msg)) if on_status else None,
-        check_control=check_control,
+        on_status=(lambda k, ph, pct, msg: on_status(pending.socket_id if k in ("worker", "tools") else k, ph, pct, msg)) if on_status else None,
+        check_control=_resume_sub_control if (check_control or check_agent_control) else None,
         memories=memories,
         memory_hook=memory_hook,
         mcp_servers=mcp_servers,
@@ -786,6 +849,13 @@ def resume_supervised_order(
         resumed_sub.pending_approval.supervisor_state = sup
         resumed_sub.pending_approval.socket_id = pending.socket_id
         resumed_sub.pending_approval.callsign = pending.callsign or str(active_sock.get("callsign") or active_sock["name"])
+        return resumed_sub
+
+    # Honor pause / budget_cap / timeout cleanly instead of continuing into remaining waves
+    if resumed_sub.stopped_reason in ("paused", "budget_cap", "timeout"):
+        if on_status:
+            on_status(pending.socket_id, "ready", 100, f"Stopped ({resumed_sub.stopped_reason}).")
+            on_status("orchestrator", "ready", 100, "Standing by for Founder directives.")
         return resumed_sub
 
     completed_tasks = dict(sup.get("completedTasks") or {})
@@ -801,7 +871,10 @@ def resume_supervised_order(
             "ok": resumed_sub.ok,
             "output": resumed_sub.content if resumed_sub.ok else f"[Specialist error: {resumed_sub.error}]",
         }
+    if on_status:
+        on_status(pending.socket_id, "ready", 100, "Delivered resumed wave slice.")
 
+    merged_trace = prior_trace + list(resumed_sub.trace or [])
     return _run_supervisor_waves(
         owner_id=owner_id,
         clean_order=clean_order,
@@ -813,17 +886,18 @@ def resume_supervised_order(
         memory_hook=memory_hook,
         mcp_servers=mcp_servers,
         require_approval=require_approval,
-        auto_jev=pending.auto_jev,
-        auto_revise=pending.auto_revise,
-        max_revisions=pending.max_revisions,
+        auto_jev=outer_auto_jev,
+        auto_revise=outer_auto_revise,
+        max_revisions=outer_max_revisions,
         on_status=on_status,
         on_packet=on_packet,
         check_control=check_control,
+        check_agent_control=check_agent_control,
         usage_hook=usage_hook,
         budget_context=budget_context,
         memory_scope=memory_scope,
         completed_tasks=completed_tasks,
         start_wave_idx=int(sup.get("waveIndex") or 0),
         accumulated_cost_usd=float(resumed_sub.cost_usd or pending.accumulated_cost_usd or 0.0),
-        initial_trace=resumed_sub.trace,
+        initial_trace=merged_trace,
     )
