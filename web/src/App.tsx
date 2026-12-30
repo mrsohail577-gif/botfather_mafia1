@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { onAuthStateChanged, onIdTokenChanged, type Auth, type User } from 'firebase/auth';
 import {
   Activity,
@@ -149,8 +149,8 @@ export const App: React.FC = () => {
     document.documentElement.dataset.theme = theme;
   }, [theme]);
 
-  // Gate Command CSS token isolation strictly on active signed-in Command screen
-  useEffect(() => {
+  // Gate Command CSS token isolation synchronously before child scroll effects run
+  useLayoutEffect(() => {
     if (isCommandActive) {
       document.documentElement.dataset.view = 'command';
     } else {

@@ -181,13 +181,36 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const prevScrollTopRef = useRef(0);
   const touchStartYRef = useRef<number | null>(null);
   const settleTimerRef = useRef<number | null>(null);
+  const overlaysOpenRef = useRef(false);
+  const sessionActionBusyRef = useRef(false);
+  overlaysOpenRef.current = optionsOpen || sidePanelOpen || navOpen;
 
   const voice = useVoiceCapture({
     reducedMotion,
     onError: (code) => {
       setErrorState(classifyVoiceError(code));
     },
+    onAutoStop: (captured) => {
+      if (!captured) return;
+      setPrompt((cur) => (cur.trim() ? `${cur.trim()} ${captured}` : captured));
+      window.setTimeout(() => {
+        if (!overlaysOpenRef.current) {
+          textareaRef.current?.focus();
+        }
+      }, 0);
+    },
   });
+
+  // Auto-clear mobile sidePanelOpen when resizing up to desktop (>= 960px)
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(min-width: 960px)');
+    const onChange = (ev: MediaQueryListEvent) => {
+      if (ev.matches) setSidePanelOpen(false);
+    };
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
 
   // Sync busy state to App.tsx for consolidated 1.2s/2.5s /api/agents/live polling
   useEffect(() => {
@@ -249,13 +272,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
     }
   }, [jumpSocketId]);
 
-  // Auto-resize composer textarea cleanly up to 160px
+  // Auto-resize composer textarea cleanly up to 160px (also on returning from voice bar)
   useEffect(() => {
     const el = textareaRef.current;
     if (!el) return;
     el.style.height = 'auto';
     el.style.height = `${Math.min(160, Math.max(40, el.scrollHeight))}px`;
-  }, [prompt]);
+  }, [prompt, voice.isListening]);
 
   const scrollToBottomSync = useCallback(() => {
     const el = feedScrollRef.current;
@@ -274,12 +297,18 @@ export const ChatView: React.FC<ChatViewProps> = ({
     }
   }, [scrollToBottomSync]);
 
-  // Scroll only when user is pinned to bottom (zero jump when reading earlier messages)
+  // Scroll only when user is pinned to bottom; also schedule one rAF for mount/tab-return layout
   useEffect(() => {
-    if (isPinnedRef.current) {
-      scrollToBottomSync();
-    }
+    if (!isPinnedRef.current) return;
+    scrollToBottomSync();
+    const rafId = window.requestAnimationFrame(() => {
+      if (isPinnedRef.current) {
+        scrollToBottomSync();
+      }
+    });
+    return () => window.cancelAnimationFrame(rafId);
   }, [
+    activeSession?.id,
     activeSession?.messages?.length,
     optimisticTurn?.content,
     pending?.approvalId,
@@ -294,7 +323,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
       if (voice.isListening) {
         e.preventDefault();
         voice.cancel();
-        textareaRef.current?.focus();
+        window.setTimeout(() => {
+          if (!overlaysOpenRef.current) {
+            textareaRef.current?.focus();
+          }
+        }, 0);
         return;
       }
       if (legacyModalOpen) {
@@ -358,22 +391,26 @@ export const ChatView: React.FC<ChatViewProps> = ({
   }, []);
 
   const handleNewSession = useCallback(async () => {
-    if (busy) return;
+    if (busy || sessionActionBusyRef.current) return;
+    sessionActionBusyRef.current = true;
     setErrorState(null);
     try {
       const created = await apiFetch<ChatSession>('/api/sessions', token, {
         method: 'POST',
-        body: JSON.stringify({ title: 'New conversation', workerModel: workerChoice, skillId }),
+        body: JSON.stringify({ title: 'New Session', workerModel: workerChoice, skillId }),
       });
       onUpsertSession(created);
       onSelectSession(created.id);
     } catch (err: unknown) {
       setErrorState(classifyCommandError(err));
+    } finally {
+      sessionActionBusyRef.current = false;
     }
   }, [busy, token, workerChoice, skillId, onUpsertSession, onSelectSession]);
 
   const handleDeleteSession = useCallback(async () => {
-    if (!activeSession || busy) return;
+    if (!activeSession || busy || sessionActionBusyRef.current) return;
+    sessionActionBusyRef.current = true;
     setErrorState(null);
     try {
       await apiFetch(`/api/sessions/${activeSession.id}`, token, { method: 'DELETE' });
@@ -381,7 +418,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       if (remaining.length === 0) {
         const fresh = await apiFetch<ChatSession>('/api/sessions', token, {
           method: 'POST',
-          body: JSON.stringify({ title: 'New conversation' }),
+          body: JSON.stringify({ title: 'New Session' }),
         });
         onSessionsChange([fresh]);
         onSelectSession(fresh.id);
@@ -391,6 +428,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
       }
     } catch (err: unknown) {
       setErrorState(classifyCommandError(err));
+    } finally {
+      sessionActionBusyRef.current = false;
     }
   }, [activeSession, busy, token, sessions, onSessionsChange, onSelectSession]);
 
@@ -662,6 +701,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           onOpenMeetingRoom('hr');
           break;
         case 'switch_to_auto':
+          setSocketId('');
           setWorkerChoice('Auto-Route');
           setErrorState(null);
           break;
@@ -709,7 +749,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
         case 'type_instead':
           voice.cancel();
           setErrorState(null);
-          textareaRef.current?.focus();
+          window.setTimeout(() => {
+            if (!overlaysOpenRef.current) {
+              textareaRef.current?.focus();
+            }
+          }, 0);
           break;
         case 'reload':
           window.location.reload();
@@ -736,6 +780,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
   );
 
   const handleFeedWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    const el = feedScrollRef.current;
+    if (!el || el.scrollHeight <= el.clientHeight + 48) return;
     if (e.deltaY < 0 && isPinnedRef.current) {
       isPinnedRef.current = false;
       setShowLatestBtn(true);
@@ -747,12 +793,18 @@ export const ChatView: React.FC<ChatViewProps> = ({
   };
 
   const handleFeedTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
+    const el = feedScrollRef.current;
+    if (!el || el.scrollHeight <= el.clientHeight + 48) return;
     if (touchStartYRef.current === null) return;
     const currentY = e.touches[0]?.clientY ?? touchStartYRef.current;
     if (currentY > touchStartYRef.current + 6 && isPinnedRef.current) {
       isPinnedRef.current = false;
       setShowLatestBtn(true);
     }
+  };
+
+  const handleFeedTouchEnd = () => {
+    touchStartYRef.current = null;
   };
 
   const handleFeedScroll = () => {
@@ -1014,6 +1066,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               onWheel={handleFeedWheel}
               onTouchStart={handleFeedTouchStart}
               onTouchMove={handleFeedTouchMove}
+              onTouchEnd={handleFeedTouchEnd}
               onScroll={handleFeedScroll}
             >
               <div className="cmd-feed-inner">
@@ -1108,7 +1161,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
                                               {translateRoomName(rm.roomId)})
                                             </div>
                                             <div>
-                                              {rm.ok ? 'Completed' : 'Stopped'} with {rm.model}
+                                              {rm.ok ? 'Completed' : 'Stopped'} with{' '}
+                                              {rewriteBackendJargon(rm.model)}
                                             </div>
                                             {rm.subtask && (
                                               <div>{rewriteBackendJargon(rm.subtask)}</div>

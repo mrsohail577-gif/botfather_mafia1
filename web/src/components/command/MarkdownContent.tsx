@@ -35,7 +35,14 @@ function extractCodeLanguage(node: React.ReactNode): string {
   return check(node);
 }
 
-const CodePreBlock: React.FC<React.ComponentPropsWithoutRef<'pre'>> = ({ children, ...rest }) => {
+type MarkdownElementProps<T extends keyof React.JSX.IntrinsicElements> =
+  React.ComponentPropsWithoutRef<T> & { node?: unknown };
+
+const CodePreBlock: React.FC<MarkdownElementProps<'pre'>> = ({
+  node: _node,
+  children,
+  ...rest
+}) => {
   const [copied, setCopied] = useState(false);
   const rawText = useMemo(() => extractNodeText(children).replace(/\n$/, ''), [children]);
   const lang = useMemo(() => extractCodeLanguage(children), [children]);
@@ -79,16 +86,21 @@ const CodePreBlock: React.FC<React.ComponentPropsWithoutRef<'pre'>> = ({ childre
 
 const MARKDOWN_COMPONENTS: Components = {
   pre: CodePreBlock,
-  table: ({ children, ...props }) => (
+  table: ({ node: _node, children, ...props }: MarkdownElementProps<'table'>) => (
     <div className="cmd-table-wrap">
       <table {...props}>{children}</table>
     </div>
   ),
-  a: ({ href, children, ...props }) => (
-    <a href={href} target="_blank" rel="noopener noreferrer" {...props}>
-      {children}
-    </a>
-  ),
+  a: ({ node: _node, href, children, ...props }: MarkdownElementProps<'a'>) => {
+    if (!href || !href.trim()) {
+      return <span>{children}</span>;
+    }
+    return (
+      <a href={href} target="_blank" rel="noopener noreferrer" {...props}>
+        {children}
+      </a>
+    );
+  },
 };
 
 const REMARK_PLUGINS = [remarkGfm];
@@ -115,12 +127,21 @@ MarkdownContent.displayName = 'MarkdownContent';
 
 /**
  * Splits Markdown at complete top-level block boundaries while preserving
- * fenced code blocks (``` / ~~~) and GFM tables atomically so streaming never
- * slices mid-syntax or flickers the AST.
+ * fenced code blocks (``` / ~~~, including indented list fences), loose lists,
+ * 4-space indented code blocks, reference links/footnotes, and GFM tables
+ * atomically so streaming never slices mid-syntax or flickers the AST.
  */
 export function splitMarkdownBlocks(markdown: string): string[] {
-  const normalized = (markdown || '').replace(/\r\n/g, '\n').trim();
+  const normalized = (markdown || '').replace(/\r\n/g, '\n').replace(/^\n+|\n+$/g, '');
   if (!normalized) return [];
+
+  // Keep cross-block reference link definitions and GFM footnotes unified
+  if (
+    /^[ \t]{0,3}\[[^\]]+\]:\s/m.test(normalized) ||
+    /^[ \t]{0,3}\[\^[^\]]+\]:/m.test(normalized)
+  ) {
+    return [normalized];
+  }
 
   const lines = normalized.split('\n');
   const blocks: string[] = [];
@@ -129,8 +150,8 @@ export function splitMarkdownBlocks(markdown: string): string[] {
   let fenceLen = 0;
 
   const flush = () => {
-    const joined = current.join('\n').trim();
-    if (joined) blocks.push(joined);
+    const joined = current.join('\n').replace(/^\n+|\n+$/g, '');
+    if (joined.trim()) blocks.push(joined);
     current = [];
   };
 
@@ -139,7 +160,7 @@ export function splitMarkdownBlocks(markdown: string): string[] {
 
     if (fenceChar) {
       current.push(line);
-      const closeMatch = line.match(/^\s{0,3}(`{3,}|~{3,})\s*$/);
+      const closeMatch = line.match(/^\s*(`{3,}|~{3,})\s*$/);
       if (closeMatch && closeMatch[1][0] === fenceChar && closeMatch[1].length >= fenceLen) {
         fenceChar = null;
         fenceLen = 0;
@@ -147,24 +168,47 @@ export function splitMarkdownBlocks(markdown: string): string[] {
       continue;
     }
 
-    const openMatch = line.match(/^\s{0,3}(`{3,}|~{3,})/);
+    const openMatch = line.match(/^\s*(`{3,}|~{3,})(.*)$/);
     if (openMatch) {
-      if (current.length > 0 && current[current.length - 1].trim() !== '') {
-        // Start a fresh block for a fenced code block if preceded by non-list prose
-        const prev = current[current.length - 1];
-        if (!/^\s*([-*+]|\d+\.)\s/.test(prev) && !/^\s{2,}/.test(prev)) {
-          flush();
+      const char = openMatch[1][0] as '`' | '~';
+      const info = openMatch[2] || '';
+      // CommonMark §4.5: backtick fence info strings cannot contain backticks
+      if (char === '~' || !info.includes('`')) {
+        if (current.length > 0 && current[current.length - 1].trim() !== '') {
+          // Start a fresh block for a fenced code block if preceded by non-list prose
+          const prev = current[current.length - 1];
+          if (!/^\s*([-*+]|\d+\.)\s/.test(prev) && !/^(?: {2,}|\t)/.test(prev)) {
+            flush();
+          }
         }
+        fenceChar = char;
+        fenceLen = openMatch[1].length;
+        current.push(line);
+        continue;
       }
-      fenceChar = openMatch[1][0] as '`' | '~';
-      fenceLen = openMatch[1].length;
-      current.push(line);
-      continue;
     }
 
     if (line.trim() === '') {
-      // Keep contiguous GFM table rows together if blank line wasn't expected; otherwise flush
       if (current.length > 0) {
+        // Peek ahead to next non-blank line so loose lists and indented blocks stay attached
+        let nextNonBlank = '';
+        for (let j = i + 1; j < lines.length; j += 1) {
+          if (lines[j].trim() !== '') {
+            nextNonBlank = lines[j];
+            break;
+          }
+        }
+        const inList = current.some((l) => /^\s*([-*+]|\d+\.)\s/.test(l));
+        const isNextListOrIndented =
+          /^(?: {2,}|\t)/.test(nextNonBlank) || /^\s*([-*+]|\d+\.)\s/.test(nextNonBlank);
+        const isCurrentIndentedCode = current.every(
+          (l) => l.trim() === '' || /^(?: {4,}|\t)/.test(l)
+        );
+        const isNextIndentedCode = /^(?: {4,}|\t)/.test(nextNonBlank);
+        if ((inList && nextNonBlank && isNextListOrIndented) || (isCurrentIndentedCode && isNextIndentedCode)) {
+          current.push(line);
+          continue;
+        }
         flush();
       }
       continue;
@@ -205,18 +249,26 @@ export const StreamingMarkdown: React.FC<StreamingMarkdownProps> = ({
   const [visibleCount, setVisibleCount] = useState<number>(() =>
     shouldStream ? 1 : blocks.length
   );
+  const [settled, setSettled] = useState<boolean>(() => !shouldStream);
 
   useEffect(() => {
     if (!shouldStream) {
       setVisibleCount(blocks.length);
+      setSettled(true);
       return;
     }
+    setSettled(false);
     setVisibleCount(1);
   }, [content, shouldStream, blocks.length]);
 
   useEffect(() => {
     if (!shouldStream) return;
-    if (visibleCount >= blocks.length) return;
+    if (visibleCount >= blocks.length) {
+      const settleTimer = window.setTimeout(() => {
+        setSettled(true);
+      }, 220);
+      return () => window.clearTimeout(settleTimer);
+    }
 
     const remainingSteps = Math.max(1, blocks.length - 1);
     const stepMs = Math.max(60, Math.min(110, Math.floor(1100 / remainingSteps)));
@@ -227,13 +279,13 @@ export const StreamingMarkdown: React.FC<StreamingMarkdownProps> = ({
   }, [shouldStream, visibleCount, blocks.length]);
 
   useEffect(() => {
-    if (shouldStream && onBlockRevealed) {
+    if (shouldStream && !settled && onBlockRevealed) {
       onBlockRevealed();
     }
-  }, [shouldStream, visibleCount, onBlockRevealed]);
+  }, [shouldStream, settled, visibleCount, onBlockRevealed]);
 
-  if (!shouldStream) {
-    if (animate && !reducedMotion) {
+  if (!shouldStream || settled) {
+    if (animate && !reducedMotion && !shouldStream && blocks.length <= 1) {
       return (
         <div className="cmd-stream-block">
           <MarkdownContent content={content} className={className} />

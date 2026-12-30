@@ -93,6 +93,15 @@ export function translateWorkerName(idOrCallsign?: string | null, fallback = 'Ma
     return 'Voice assistant';
   }
   if (
+    lower === 'ceo' ||
+    lower === 'executive' ||
+    lower === 'orchestrator' ||
+    lower.includes('botfather') ||
+    lower.includes('auto-delegate')
+  ) {
+    return 'Manager';
+  }
+  if (
     lower === 'hr' ||
     lower.includes('hr-01') ||
     lower.includes('hr director')
@@ -110,15 +119,6 @@ export function translateWorkerName(idOrCallsign?: string | null, fallback = 'Ma
     lower.includes('supreme quality')
   ) {
     return 'Quality check';
-  }
-  if (
-    lower === 'ceo' ||
-    lower === 'executive' ||
-    lower === 'orchestrator' ||
-    lower.includes('botfather') ||
-    lower.includes('auto-delegate')
-  ) {
-    return 'Manager';
   }
   if (lower === 'ops_cron' || lower.includes('ops-01')) {
     return 'Scheduled tasks';
@@ -216,6 +216,7 @@ export function rewriteBackendJargon(text: string): string {
     .replace(/CEO\s+Botfather\s*\(Auto-Delegate\)/gi, 'Auto-assign')
     .replace(/CEO\s+Botfather/gi, 'Manager')
     .replace(/Botfather\s+Orchestrator/gi, 'Manager')
+    .replace(/\bLive\s+Agent\s+Overview\b/gi, 'Team status')
     .replace(/HR-01\s+Cost\s*&\s*Window/gi, 'Estimated cost')
     .replace(/Jev-01\s+BREACH\s+gate/gi, 'Quality check safety rule')
     .replace(/Jev-01\s+zero-tolerance\s+compliance\s+gate/gi, 'Quality check safety rule')
@@ -225,6 +226,7 @@ export function rewriteBackendJargon(text: string): string {
     .replace(/4-Axis\s+Supreme\s+Quality\s*&\s*Compliance\s+Judge/gi, 'Quality check')
     .replace(/4-Axis\s+Supreme\s+Judge/gi, 'Quality check')
     .replace(/4-Axis\s+Quality\s+Reviewer/gi, 'Quality check')
+    .replace(/\b4-Axis(?:\s+Deliverable)?(?:\s+Quality)?(?:\s+Rubric)?\b/gi, 'quality')
     .replace(/Supreme\s+Judge/gi, 'Quality check')
     .replace(/Jev\s*\(TypeSafe\s*AI\)/gi, 'Quality check')
     .replace(/Jev\s+LLM\s+judge/gi, 'Quality check')
@@ -244,6 +246,7 @@ export function rewriteBackendJargon(text: string): string {
     .replace(/\bHQ\s+Map\b/gi, 'Office map')
     .replace(/\bTwo-Lane\s+Agent\s+Highway\b/gi, 'team activity')
     .replace(/\bAgent\s+Highway\b/gi, 'team activity')
+    .replace(/\b(?:Two-Lane\s+)?Highway\b/gi, 'team activity')
     .replace(/\bPERMISSION_DENIED\b/g, 'permission restricted')
     .replace(/\bPOLICY_BREACH\b/g, 'safety rule')
     .replace(/\bVERDICT:\s*BREACH\b/gi, 'Result: Blocked')
@@ -258,16 +261,37 @@ export function rewriteBackendJargon(text: string): string {
     .replace(/\s*\u00b7\s*/g, ', ');
 }
 
+/**
+ * Rewrite backend callsigns, jargon, and middle dots only outside Markdown
+ * fenced code blocks and inline code spans so real code snippets stay intact.
+ */
+export function rewriteJargonOutsideCode(text: string): string {
+  if (!text) return '';
+  const codePattern = /(```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]+`)/g;
+  const parts = text.split(codePattern);
+  return parts
+    .map((part, idx) => (idx % 2 === 1 ? part : rewriteBackendJargon(part)))
+    .join('');
+}
+
+export function formatSessionTitle(title?: string | null): string {
+  const clean = (title || '').trim();
+  if (!clean || clean === 'New Session' || clean === 'New Executive Session') {
+    return 'New conversation';
+  }
+  return rewriteBackendJargon(clean);
+}
+
 export function resolveAssistantSpeaker(msg: ChatMessage): string {
+  if (msg.complianceBreach) {
+    return 'Quality check';
+  }
   const rooms = msg.delegation?.rooms || [];
   if (rooms.length === 1) {
     return translateWorkerName(rooms[0].id || rooms[0].callsign, 'Manager');
   }
   if (rooms.length > 1) {
     return 'Team';
-  }
-  if (msg.complianceBreach) {
-    return 'Quality check';
   }
   if (msg.model && msg.model.toLowerCase() === 'orchestrator') {
     return 'Manager';
@@ -278,9 +302,15 @@ export function resolveAssistantSpeaker(msg: ChatMessage): string {
     if (lowerMeta.includes('alpha-1') || lowerMeta.includes('planner')) return 'Planner';
     if (lowerMeta.includes('intel-01') || lowerMeta.includes('researcher')) return 'Researcher';
     if (lowerMeta.includes('strat-01') || lowerMeta.includes('strategist')) return 'Strategist';
-    if (lowerMeta.includes('voice-01')) return 'Voice assistant';
-    if (lowerMeta.includes('hr-01')) return 'People & skills';
-    if (lowerMeta.includes('jev-01')) return 'Quality check';
+    if (lowerMeta.includes('voice-01') || lowerMeta.includes('voice socket')) return 'Voice assistant';
+    if (lowerMeta.includes('hr-01') || lowerMeta.includes('hr director')) return 'People & skills';
+    if (
+      lowerMeta.includes('jev-01') ||
+      lowerMeta.includes('jev judge') ||
+      lowerMeta.includes('jev (typesafe')
+    ) {
+      return 'Quality check';
+    }
   }
   return 'Manager';
 }
@@ -359,7 +389,7 @@ export function getActiveWorkers(liveAgents?: LiveAgentSnapshot | null): ActiveW
       if (e.id !== 'ceo') return true;
       if (!hasNonCeoActive) return true;
       if (e.phase === 'awaiting_approval') return true;
-      if (e.currentTask.toLowerCase().includes('synthesiz')) return true;
+      if ((e.currentTask || '').toLowerCase().includes('synthesiz')) return true;
       // Exclude wrapper state ("Coordinating order via ..." or generic running while specialist works)
       return false;
     });
@@ -367,7 +397,7 @@ export function getActiveWorkers(liveAgents?: LiveAgentSnapshot | null): ActiveW
     return deduped.map((e: CompanyEmployee) => ({
       id: e.id,
       name: translateWorkerName(e.id || e.callsign || e.name, 'Manager'),
-      activity: inferActivityPhrase(e.id, e.phase, e.currentTask),
+      activity: inferActivityPhrase(e.id, e.phase, e.currentTask || ''),
       phase: e.phase,
       paused: false,
     }));
@@ -608,10 +638,10 @@ export function sanitizeAssistantContent(
     msg.stoppedReason === 'timeout' ||
     /Spend\s+Shield|JEV-01\s+COMPLIANCE\s+LOCKDOWN|CEO\s+Botfather\s*&\s*HR-01/i.test(raw)
   ) {
-    return rewriteBackendJargon(raw);
+    return rewriteJargonOutsideCode(raw);
   }
 
-  return raw;
+  return rewriteJargonOutsideCode(raw);
 }
 
 export function sanitizeAuditReport(text?: string | null): string {

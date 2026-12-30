@@ -1,7 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import { X } from 'lucide-react';
 import type { ChatSession, ModelSocket, Skill } from '../../types';
-import { translateSocketOptionLabel } from '../../lib/plainEnglish';
+import { formatSessionTitle, translateSocketOptionLabel } from '../../lib/plainEnglish';
 
 export const COMMAND_TOOL_CATALOG = [
   { key: 'workspace_list', label: 'Files' },
@@ -169,7 +169,7 @@ export const CommandOptionsSheet: React.FC<CommandOptionsSheetProps> = ({
               >
                 {sessions.map((s) => (
                   <option key={s.id} value={s.id}>
-                    {s.title} ({s.messages?.length || 0})
+                    {formatSessionTitle(s.title)} ({s.messages?.length || 0})
                   </option>
                 ))}
               </select>

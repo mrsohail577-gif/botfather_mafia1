@@ -78,6 +78,15 @@ export function classifyCommandError(
     };
   }
 
+  // 21. Chat session missing (404) — check before approval fallback so /api/chat/approve 404 session missing maps properly
+  if (/Chat session not found/i.test(raw)) {
+    return {
+      message: 'This chat is no longer available.',
+      fixLabel: 'Start new chat',
+      fixAction: 'new_session',
+    };
+  }
+
   // 22. Pending approval expired (404)
   if (
     (status === 404 && (context?.isApproval || /pending approval/i.test(raw))) ||
@@ -90,8 +99,8 @@ export function classifyCommandError(
     };
   }
 
-  // 21. Chat session missing (404)
-  if (status === 404 || /Chat session not found/i.test(raw)) {
+  // 21b. Generic 404 fallback
+  if (status === 404) {
     return {
       message: 'This chat is no longer available.',
       fixLabel: 'Start new chat',
@@ -125,8 +134,11 @@ export function classifyCommandError(
     };
   }
 
-  // 8. Missing Quality check key
-  if (/Missing\s+Jev\s*\(TypeSafe\s*AI\)\s+API\s+key/i.test(raw)) {
+  // 8. Missing Quality check key (matches both direct & custom-key backend formats)
+  if (
+    /Missing\s+Jev\s*\(TypeSafe\s*AI\)\s+API\s+key/i.test(raw) ||
+    /Missing\s+API\s+key\s+for\s+Jev\b/i.test(raw)
+  ) {
     return {
       message: 'Quality check key missing.',
       fixLabel: 'Add key',
@@ -148,8 +160,18 @@ export function classifyCommandError(
   }
   const missingCustom = raw.match(/Missing API key for (.+?) in Master Vault/i);
   if (missingCustom?.[1]) {
+    const customName = missingCustom[1].trim();
+    if (/^jev\b/i.test(customName)) {
+      return {
+        message: 'Quality check key missing.',
+        fixLabel: 'Add key',
+        fixAction: 'open_vault_keys',
+        secondaryLabel: 'Turn off',
+        secondaryAction: 'disable_quality_check',
+      };
+    }
     return {
-      message: `${missingCustom[1].trim()} key missing.`,
+      message: `${customName} key missing.`,
       fixLabel: 'Add key',
       fixAction: 'open_vault_keys',
     };
@@ -181,7 +203,7 @@ export function classifyCommandError(
 
   // 10. Provider credits exhausted
   if (
-    /insufficient_quota|Insufficient Balance|credit balance is too low|HTTP 402|payment required/i.test(
+    /insufficient_quota|Insufficient Balance|credit balance is too low|HTTP 402|Error code:\s*402|more credits|payment required/i.test(
       raw
     )
   ) {
@@ -234,8 +256,8 @@ export function classifyCommandError(
     };
   }
 
-  // 17. Firebase config missing (503)
-  if (status === 503 || /Firebase client configuration missing/i.test(raw)) {
+  // 17. Firebase config missing (503 with explicit Firebase detail)
+  if (/Firebase client configuration missing/i.test(raw) || (status === 503 && /Firebase/i.test(raw))) {
     return {
       message: 'Sign-in service is unavailable.',
       fixLabel: 'Reload',
@@ -243,13 +265,17 @@ export function classifyCommandError(
     };
   }
 
-  // 18. Storage / Vault crypto / server 500
-  if (
-    (status !== undefined && status >= 500) ||
-    /Storage initialization failed|VAULT_MASTER_KEY|Unable to decrypt/i.test(raw)
-  ) {
+  // 18. Storage / Vault crypto / server 500+
+  if (/Storage initialization failed|VAULT_MASTER_KEY|Unable to decrypt/i.test(raw)) {
     return {
       message: 'Workspace storage is temporarily unavailable.',
+      fixLabel: 'Try again',
+      fixAction: 'try_again',
+    };
+  }
+  if (status !== undefined && status >= 500) {
+    return {
+      message: 'Service is temporarily unavailable.',
       fixLabel: 'Try again',
       fixAction: 'try_again',
     };

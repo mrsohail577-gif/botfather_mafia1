@@ -66,6 +66,7 @@ const BAR_WEIGHTS = [0.62, 0.78, 0.92, 1.0, 1.0, 0.94, 0.84, 0.72, 0.58];
 export interface UseVoiceCaptureOptions {
   reducedMotion: boolean;
   onError: (code: string) => void;
+  onAutoStop?: (transcript: string) => void;
 }
 
 export interface UseVoiceCaptureResult {
@@ -81,6 +82,7 @@ export interface UseVoiceCaptureResult {
 export function useVoiceCapture({
   reducedMotion,
   onError,
+  onAutoStop,
 }: UseVoiceCaptureOptions): UseVoiceCaptureResult {
   const [isListening, setIsListening] = useState(false);
   const [transcript, setTranscript] = useState('');
@@ -91,6 +93,7 @@ export function useVoiceCapture({
   );
 
   const activeRef = useRef(false);
+  const sessionIdRef = useRef(0);
   const transcriptRef = useRef('');
   const modeRef = useRef<VoiceCaptureMode>(reducedMotion ? 'static' : 'analyser');
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
@@ -99,11 +102,14 @@ export function useVoiceCapture({
   const streamRef = useRef<MediaStream | null>(null);
   const rafRef = useRef<number | null>(null);
   const muteTimerRef = useRef<number | null>(null);
+  const retryTimerRef = useRef<number | null>(null);
   const audioCaptureRetriedRef = useRef(false);
   const lastSpeechEventAtRef = useRef(0);
   const speechPulseSeedRef = useRef(0);
   const onErrorRef = useRef(onError);
   onErrorRef.current = onError;
+  const onAutoStopRef = useRef(onAutoStop);
+  onAutoStopRef.current = onAutoStop;
 
   const resetBars = useCallback(() => {
     for (let i = 0; i < VOICE_BAR_COUNT; i += 1) {
@@ -144,7 +150,12 @@ export function useVoiceCapture({
   }, []);
 
   const teardown = useCallback(() => {
+    sessionIdRef.current += 1;
     activeRef.current = false;
+    if (retryTimerRef.current !== null) {
+      window.clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+    }
     if (rafRef.current !== null) {
       window.cancelAnimationFrame(rafRef.current);
       rafRef.current = null;
@@ -227,7 +238,7 @@ export function useVoiceCapture({
   }, [reducedMotion, stopAudioPipeline]);
 
   const attachRecognition = useCallback(
-    (RecognitionCtor: SpeechRecognitionCtor) => {
+    (RecognitionCtor: SpeechRecognitionCtor, mySessionId: number) => {
       const rec = new RecognitionCtor();
       rec.continuous = true;
       rec.interimResults = true;
@@ -235,13 +246,13 @@ export function useVoiceCapture({
         typeof navigator !== 'undefined' && navigator.language ? navigator.language : 'en-US';
 
       rec.onspeechstart = () => {
-        if (!activeRef.current) return;
+        if (!activeRef.current || sessionIdRef.current !== mySessionId) return;
         lastSpeechEventAtRef.current = performance.now();
         speechPulseSeedRef.current += 1;
       };
 
       rec.onresult = (ev: SpeechRecognitionEventLike) => {
-        if (!activeRef.current) return;
+        if (!activeRef.current || sessionIdRef.current !== mySessionId) return;
         // Rebuild full transcript from 0..length-1 to avoid Android Chrome duplicate resultIndex
         const pieces: string[] = [];
         for (let i = 0; i < ev.results.length; i += 1) {
@@ -256,7 +267,7 @@ export function useVoiceCapture({
       };
 
       rec.onerror = (ev: SpeechRecognitionErrorEventLike) => {
-        if (!activeRef.current) return;
+        if (!activeRef.current || sessionIdRef.current !== mySessionId) return;
         const code = ev.error || 'unknown';
         if (code === 'no-speech') return;
 
@@ -272,10 +283,14 @@ export function useVoiceCapture({
             // ignore
           }
           recognitionRef.current = null;
-          window.setTimeout(() => {
-            if (!activeRef.current) return;
+          if (retryTimerRef.current !== null) {
+            window.clearTimeout(retryTimerRef.current);
+          }
+          retryTimerRef.current = window.setTimeout(() => {
+            retryTimerRef.current = null;
+            if (!activeRef.current || sessionIdRef.current !== mySessionId) return;
             try {
-              const retryRec = attachRecognition(RecognitionCtor);
+              const retryRec = attachRecognition(RecognitionCtor, mySessionId);
               retryRec.start();
             } catch {
               teardown();
@@ -290,9 +305,14 @@ export function useVoiceCapture({
       };
 
       rec.onend = () => {
-        if (!activeRef.current) return;
-        // Recognition ended naturally after silence; keep transcript and close cleanly
+        if (!activeRef.current || sessionIdRef.current !== mySessionId) return;
+        // Recognition ended naturally after silence; preserve transcript and close cleanly
+        const captured = transcriptRef.current.trim();
+        transcriptRef.current = '';
         teardown();
+        if (captured) {
+          onAutoStopRef.current?.(captured);
+        }
       };
 
       recognitionRef.current = rec;
@@ -309,6 +329,8 @@ export function useVoiceCapture({
     }
 
     teardown();
+    sessionIdRef.current += 1;
+    const mySessionId = sessionIdRef.current;
     activeRef.current = true;
     audioCaptureRetriedRef.current = false;
     transcriptRef.current = '';
@@ -341,7 +363,7 @@ export function useVoiceCapture({
 
     // 2. Synchronously start SpeechRecognition inside user gesture
     try {
-      const rec = attachRecognition(RecognitionCtor);
+      const rec = attachRecognition(RecognitionCtor, mySessionId);
       rec.start();
     } catch (err: unknown) {
       teardown();
@@ -363,7 +385,11 @@ export function useVoiceCapture({
             },
           })
           .then((stream) => {
-            if (!activeRef.current || !audioCtxRef.current) {
+            if (
+              !activeRef.current ||
+              sessionIdRef.current !== mySessionId ||
+              !audioCtxRef.current
+            ) {
               for (const t of stream.getTracks()) {
                 try {
                   t.stop();
@@ -376,20 +402,25 @@ export function useVoiceCapture({
             streamRef.current = stream;
             const track = stream.getAudioTracks()[0];
             if (track) {
-              track.onmute = () => {
+              const armMuteFallback = () => {
                 if (muteTimerRef.current !== null) window.clearTimeout(muteTimerRef.current);
                 muteTimerRef.current = window.setTimeout(() => {
-                  if (activeRef.current) {
+                  if (activeRef.current && sessionIdRef.current === mySessionId) {
                     switchToSpeechCadence();
                   }
                 }, 600);
               };
+              track.onmute = armMuteFallback;
               track.onunmute = () => {
                 if (muteTimerRef.current !== null) {
                   window.clearTimeout(muteTimerRef.current);
                   muteTimerRef.current = null;
                 }
               };
+              // Handle tracks already muted at resolve time (Android preemption race)
+              if (track.muted) {
+                armMuteFallback();
+              }
             }
             try {
               const source = audioCtxRef.current.createMediaStreamSource(stream);
@@ -404,7 +435,7 @@ export function useVoiceCapture({
             }
           })
           .catch((err: unknown) => {
-            if (!activeRef.current) return;
+            if (!activeRef.current || sessionIdRef.current !== mySessionId) return;
             const errName = err instanceof Error ? err.name : '';
             if (errName === 'NotAllowedError') {
               teardown();
@@ -424,6 +455,7 @@ export function useVoiceCapture({
 
   const stop = useCallback((): string => {
     const captured = transcriptRef.current.trim();
+    transcriptRef.current = '';
     teardown();
     return captured;
   }, [teardown]);
@@ -438,7 +470,12 @@ export function useVoiceCapture({
   useEffect(() => {
     const onVisibilityChange = () => {
       if (document.visibilityState === 'hidden' && activeRef.current) {
+        const captured = transcriptRef.current.trim();
+        transcriptRef.current = '';
         teardown();
+        if (captured) {
+          onAutoStopRef.current?.(captured);
+        }
       }
     };
     document.addEventListener('visibilitychange', onVisibilityChange);

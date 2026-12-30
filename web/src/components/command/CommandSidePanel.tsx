@@ -182,7 +182,16 @@ export const CommandSidePanel: React.FC<CommandSidePanelProps> = ({
                   const isGuiding = guidingId === worker.id;
                   return (
                     <div key={worker.id} className="cmd-worker-item">
-                      <div className="cmd-worker-name">{worker.name}</div>
+                      <button
+                        type="button"
+                        className="cmd-link-btn cmd-worker-name"
+                        onClick={() => {
+                          onCloseMobile();
+                          onOpenCompanyMap(worker.id);
+                        }}
+                      >
+                        {worker.name}
+                      </button>
                       <div className="cmd-worker-activity">{worker.activity}</div>
                       <div className="cmd-worker-actions">
                         <button
