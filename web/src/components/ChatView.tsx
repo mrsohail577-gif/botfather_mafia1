@@ -887,7 +887,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
     Boolean(pinnedSkill) ||
     (Boolean(workerChoice) && workerChoice !== 'Auto-Route');
 
-  const showQualityNotice = autoJev && !jevOnline && !qualityNoticeDismissed;
+  const showQualityNotice =
+    workerProviderReady && autoJev && !jevOnline && !qualityNoticeDismissed;
   const canSendText = Boolean(prompt.trim()) && !busy && !pending;
   const canSendVoice = Boolean((voice.transcript || prompt).trim()) && !busy && !pending;
 
@@ -931,7 +932,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
             <button
               type="button"
-              className="cmd-phone-status"
+              className={`cmd-phone-status${activeWorkers.length > 0 ? ' is-alive' : ''}`}
               onClick={() => {
                 setNavOpen(false);
                 setOptionsOpen(false);
@@ -992,7 +993,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     <div className="cmd-banner-actions">
                       <button
                         type="button"
-                        className="cmd-btn-outline"
+                        className="cmd-fix-btn"
                         onClick={() => void handleFixAction(errorState.fixAction)}
                       >
                         {errorState.fixLabel}
@@ -1028,7 +1029,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     <div className="cmd-banner-actions">
                       <button
                         type="button"
-                        className="cmd-btn-outline"
+                        className="cmd-fix-btn"
                         onClick={() => {
                           closeAllOverlays();
                           onOpenVault('keys');
@@ -1038,7 +1039,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       </button>
                       <button
                         type="button"
-                        className="cmd-link-btn"
+                        className="cmd-btn-outline"
                         onClick={() => setAutoJev(false)}
                       >
                         Turn off
@@ -1075,14 +1076,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     {!workerProviderReady ? (
                       <>
                         <h1 id="cmd-empty-heading" className="cmd-empty-title">
-                          Add an AI key to start
+                          Add an AI key to start.
                         </h1>
                         <p className="cmd-empty-body">
                           Add at least one provider key in Vault so your team can answer orders.
                         </p>
                         <button
                           type="button"
-                          className="cmd-btn-outline"
+                          className="cmd-btn-primary"
                           onClick={() => {
                             closeAllOverlays();
                             onOpenVault('keys');
@@ -1094,7 +1095,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     ) : (
                       <>
                         <h1 id="cmd-empty-heading" className="cmd-empty-title">
-                          Ready for your next order
+                          Ready for your next order.
                         </h1>
                         <p className="cmd-empty-body">
                           Write what you need below, or tap the mic to speak. Active workers and
@@ -1391,100 +1392,102 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 </div>
               )}
 
-              {voice.isListening ? (
-                <div className="cmd-voice-bar-wrap" role="region" aria-label="Voice input">
-                  <div className="cmd-voice-top">
-                    <VoiceWaveform
-                      barRefs={voice.barRefs}
-                      reducedMotion={reducedMotion}
-                      listening={voice.isListening}
-                    />
-                    <div
-                      className={`cmd-voice-transcript${voice.transcript ? '' : ' is-placeholder'}`}
-                      aria-live="polite"
-                    >
-                      {voice.transcript || 'Listening...'}
+              <div className="cmd-composer-box">
+                {voice.isListening ? (
+                  <div className="cmd-voice-bar-wrap" role="region" aria-label="Voice input">
+                    <div className="cmd-voice-top">
+                      <VoiceWaveform
+                        barRefs={voice.barRefs}
+                        reducedMotion={reducedMotion}
+                        listening={voice.isListening}
+                      />
+                      <div
+                        className={`cmd-voice-transcript${voice.transcript ? '' : ' is-placeholder'}`}
+                        aria-live="polite"
+                      >
+                        {voice.transcript || 'Listening...'}
+                      </div>
+                    </div>
+                    <div className="cmd-voice-actions">
+                      <button
+                        type="button"
+                        className="cmd-btn-outline"
+                        onClick={handleStopVoice}
+                      >
+                        Stop
+                      </button>
+                      <button
+                        type="button"
+                        className="cmd-btn-primary"
+                        disabled={!canSendVoice}
+                        onClick={() => void handleSendVoice()}
+                      >
+                        Send
+                      </button>
                     </div>
                   </div>
-                  <div className="cmd-voice-actions">
-                    <button
-                      type="button"
-                      className="cmd-btn-outline"
-                      onClick={handleStopVoice}
-                    >
-                      Stop
-                    </button>
-                    <button
-                      type="button"
-                      className="cmd-btn-primary"
-                      disabled={!canSendVoice}
-                      onClick={() => void handleSendVoice()}
-                    >
-                      Send
-                    </button>
-                  </div>
-                </div>
-              ) : (
-                <form className="cmd-composer-form" onSubmit={(e) => void handleSend(e)}>
-                  <textarea
-                    ref={textareaRef}
-                    className="cmd-textarea"
-                    value={prompt}
-                    onChange={(e) => setPrompt(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' && !e.shiftKey) {
-                        e.preventDefault();
-                        void handleSend();
+                ) : (
+                  <form className="cmd-composer-form" onSubmit={(e) => void handleSend(e)}>
+                    <textarea
+                      ref={textareaRef}
+                      className="cmd-textarea"
+                      value={prompt}
+                      onChange={(e) => setPrompt(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && !e.shiftKey) {
+                          e.preventDefault();
+                          void handleSend();
+                        }
+                      }}
+                      placeholder={
+                        pending
+                          ? 'Review the pending approval above to continue...'
+                          : 'Give an order...'
                       }
-                    }}
-                    placeholder={
-                      pending
-                        ? 'Review the pending approval above to continue...'
-                        : 'Give an order...'
-                    }
-                    aria-label="Order message"
-                    disabled={busy || Boolean(pending)}
-                    rows={1}
-                  />
+                      aria-label="Order message"
+                      disabled={busy || Boolean(pending)}
+                      rows={1}
+                    />
 
-                  <div className="cmd-composer-controls">
-                    <div className="cmd-composer-left">
-                      <button
-                        type="button"
-                        className="cmd-composer-tool-btn"
-                        onClick={() => {
-                          setNavOpen(false);
-                          setSidePanelOpen(false);
-                          setOptionsOpen(true);
-                        }}
-                        aria-label="Open options"
-                      >
-                        <SlidersHorizontal size={16} aria-hidden="true" />
-                        <span>Options</span>
-                      </button>
+                    <div className="cmd-composer-controls">
+                      <div className="cmd-composer-left">
+                        <button
+                          type="button"
+                          className="cmd-composer-tool-btn"
+                          onClick={() => {
+                            setNavOpen(false);
+                            setSidePanelOpen(false);
+                            setOptionsOpen(true);
+                          }}
+                          aria-label="Open options"
+                        >
+                          <SlidersHorizontal size={16} aria-hidden="true" />
+                          <span>Options</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          className="cmd-icon-btn"
+                          disabled={busy || Boolean(pending)}
+                          onClick={handleStartVoice}
+                          aria-label="Speak an order"
+                          title="Speak an order"
+                        >
+                          <Mic size={19} aria-hidden="true" />
+                        </button>
+                      </div>
 
                       <button
-                        type="button"
-                        className="cmd-icon-btn"
-                        disabled={busy || Boolean(pending)}
-                        onClick={handleStartVoice}
-                        aria-label="Speak an order"
-                        title="Speak an order"
+                        type="submit"
+                        className="cmd-btn-primary"
+                        disabled={!canSendText}
                       >
-                        <Mic size={19} aria-hidden="true" />
+                        Send
                       </button>
                     </div>
-
-                    <button
-                      type="submit"
-                      className="cmd-btn-primary"
-                      disabled={!canSendText}
-                    >
-                      Send
-                    </button>
-                  </div>
-                </form>
-              )}
+                  </form>
+                )}
+              </div>
             </div>
           </div>
         </div>

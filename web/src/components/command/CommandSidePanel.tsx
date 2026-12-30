@@ -166,7 +166,7 @@ export const CommandSidePanel: React.FC<CommandSidePanelProps> = ({
                 </p>
                 <button
                   type="button"
-                  className="cmd-btn-outline"
+                  className="cmd-fix-btn"
                   onClick={() => {
                     onCloseMobile();
                     onOpenVaultKeys();
@@ -296,7 +296,7 @@ export const CommandSidePanel: React.FC<CommandSidePanelProps> = ({
                 <p className="cmd-side-copy">Spend couldn&apos;t be loaded.</p>
                 <button
                   type="button"
-                  className="cmd-btn-outline"
+                  className="cmd-fix-btn"
                   disabled={retryingBudget}
                   onClick={() => void handleRetryBudget()}
                 >
